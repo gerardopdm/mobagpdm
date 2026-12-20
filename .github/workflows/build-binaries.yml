@@ -1,0 +1,58 @@
+name: Build Windows binaries
+
+on:
+  push:
+    branches: [master]
+    paths-ignore:
+      - build/bin/**
+      - README.md
+      - docs/**
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install Wails CLI
+        run: go install github.com/wailsapp/wails/v2/cmd/wails@latest
+
+      - name: Build MobagPDM
+        run: wails build -nopackage -nsis=false -webview2 embed
+        env:
+          CGO_ENABLED: "1"
+
+      - name: Build agent tools
+        run: |
+          go build -o build/bin/mobagpdm-mcp.exe ./cmd/mobagpdm-mcp
+          go build -o build/bin/mobagpdm-cli.exe ./cmd/mobagpdm-cli
+
+      - name: Copy PORTABLE marker
+        run: Copy-Item -Force PORTABLE.txt build/bin/PORTABLE.txt
+
+      - name: Commit binaries if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add build/bin/*.exe build/bin/PORTABLE.txt
+          if (git diff --cached --quiet) {
+            Write-Host "No binary changes to commit."
+            exit 0
+          }
+          git commit -m "chore: actualizar binarios Windows [skip ci]"
+          git push

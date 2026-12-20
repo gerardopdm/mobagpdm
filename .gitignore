@@ -1,4 +1,6 @@
-build/bin
+# Datos de runtime (desarrollo y carpeta portable junto al .exe)
+data/
+build/bin/data/
+
 frontend/dist
 frontend/node_modules
-data/
