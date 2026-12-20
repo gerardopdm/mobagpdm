@@ -45,6 +45,7 @@ type Session struct {
 	shell    *ssh.Session
 	stdin    io.WriteCloser
 	sftp     *sftp.Client
+	tunnels  *LocalTunnelManager
 	cwd      string
 	mu       sync.Mutex
 	closed   bool
@@ -134,6 +135,14 @@ func Connect(profile config.ServerProfile, sessionID string, kh *KnownHosts, emi
 		return nil, err
 	}
 
+	tunnelMgr, err := StartLocalTunnels(client, profile.Tunnels, sessionID, emit)
+	if err != nil {
+		shell.Close()
+		sftpClient.Close()
+		client.Close()
+		return nil, err
+	}
+
 	s := &Session{
 		ID:       sessionID,
 		ServerID: profile.ID,
@@ -142,6 +151,7 @@ func Connect(profile config.ServerProfile, sessionID string, kh *KnownHosts, emi
 		shell:    shell,
 		stdin:    stdin,
 		sftp:     sftpClient,
+		tunnels:  tunnelMgr,
 		cwd:      "/",
 		emit:     emit,
 		readDone: make(chan struct{}),
@@ -462,13 +472,18 @@ func (s *Session) Close() {
 	shell := s.shell
 	sftpClient := s.sftp
 	client := s.client
+	tunnelMgr := s.tunnels
 	readDone = s.readDone
 	s.stdin = nil
 	s.shell = nil
 	s.sftp = nil
 	s.client = nil
+	s.tunnels = nil
 	s.mu.Unlock()
 
+	if tunnelMgr != nil {
+		tunnelMgr.Close()
+	}
 	if stdin != nil {
 		_, _ = stdin.Write([]byte("exit\n"))
 		_ = stdin.Close()

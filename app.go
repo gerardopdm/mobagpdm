@@ -315,6 +315,12 @@ func (a *App) GetConfig() config.StoreData {
 	return a.store.Get()
 }
 
+func (a *App) emitConfigUpdated() {
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "config-updated")
+	}
+}
+
 func (a *App) SaveServer(p config.ServerProfile) error {
 	if p.ID == "" {
 		p.ID = uuid.NewString()
@@ -322,7 +328,11 @@ func (a *App) SaveServer(p config.ServerProfile) error {
 	if p.Port == 0 {
 		p.Port = 22
 	}
-	return a.store.UpsertServer(p)
+	if err := a.store.UpsertServer(p); err != nil {
+		return err
+	}
+	a.emitConfigUpdated()
+	return nil
 }
 
 func (a *App) DeleteServer(id string) error {
@@ -332,6 +342,7 @@ func (a *App) DeleteServer(id string) error {
 	if a.cmdHist != nil {
 		_ = a.cmdHist.DeleteServer(id)
 	}
+	a.emitConfigUpdated()
 	return nil
 }
 
@@ -339,11 +350,19 @@ func (a *App) SaveFolder(f config.Folder) error {
 	if f.ID == "" {
 		f.ID = uuid.NewString()
 	}
-	return a.store.UpsertFolder(f)
+	if err := a.store.UpsertFolder(f); err != nil {
+		return err
+	}
+	a.emitConfigUpdated()
+	return nil
 }
 
 func (a *App) DeleteFolder(id string) error {
-	return a.store.DeleteFolder(id)
+	if err := a.store.DeleteFolder(id); err != nil {
+		return err
+	}
+	a.emitConfigUpdated()
+	return nil
 }
 
 func (a *App) TrustHostKey(keyLine string) error {
@@ -584,6 +603,27 @@ func (a *App) PickSaveFile(defaultName string) (string, error) {
 		Title:           "Guardar archivo",
 		DefaultFilename: defaultName,
 	})
+}
+
+func (a *App) SaveTerminalOutput(defaultName, content string) (string, error) {
+	dest, err := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{
+		Title:           "Guardar salida de terminal",
+		DefaultFilename: defaultName,
+		Filters: []runtime.FileFilter{
+			{DisplayName: "Texto", Pattern: "*.txt"},
+			{DisplayName: "Todos", Pattern: "*"},
+		},
+	})
+	if err != nil {
+		return "", err
+	}
+	if dest == "" {
+		return "", nil
+	}
+	if err := os.WriteFile(dest, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	return dest, nil
 }
 
 func (a *App) PickPrivateKeyFile() (string, error) {

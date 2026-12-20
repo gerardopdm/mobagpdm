@@ -7,9 +7,92 @@
   font-size: 13px;
 }
 
+/* —— Paneles laterales: colapsar y redimensionar —— */
+.sidebar-shell,
+.file-panel-shell {
+  flex-shrink: 0;
+  min-height: 0;
+  height: 100%;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sidebar-shell .moba-sidebar {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+}
+
+.file-panel-shell .file-panel {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+}
+
+.panel-resize-handle {
+  flex-shrink: 0;
+  width: 5px;
+  margin: 0 -2px;
+  cursor: col-resize;
+  z-index: 3;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.panel-resize-handle:hover,
+.panel-resize-handle:active {
+  background: rgba(232, 120, 50, 0.45);
+}
+
+body.panel-resizing,
+body.panel-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.panel-rail {
+  flex-shrink: 0;
+  align-self: stretch;
+  width: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: #1a2332;
+  color: #8ab4f8;
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.panel-rail:hover {
+  background: #243044;
+  color: #e6edf3;
+}
+
+.panel-rail-left {
+  border-right: 1px solid #2d3a4d;
+}
+
+.panel-rail-right {
+  border-left: 1px solid #3c3c3c;
+  background: #252526;
+}
+
+.panel-collapse-btn {
+  opacity: 0.75;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.panel-collapse-btn:hover {
+  opacity: 1;
+  color: #8ab4f8;
+}
+
 /* —— Sidebar estilo MobaXterm —— */
 .moba-sidebar {
-  width: 248px;
   background: linear-gradient(180deg, #1a2332 0%, #141b24 100%);
   border-right: 1px solid #2d3a4d;
   display: flex;
@@ -32,7 +115,8 @@
 }
 
 .sidebar-agent {
-  margin: 8px 8px 4px;
+  flex-shrink: 0;
+  margin: 0 8px 8px;
   padding: 8px 10px;
   border: 1px solid #2d3a4d;
   border-radius: 4px;
@@ -141,7 +225,7 @@
 
 .folder-block summary {
   list-style: none;
-  cursor: pointer;
+  cursor: grab;
   padding: 4px 8px 4px 6px;
   color: #dce6f0;
   font-weight: 600;
@@ -156,6 +240,27 @@
 
 .tree-folder-icon {
   font-size: 14px;
+}
+
+.folder-summary-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-server-count {
+  font-weight: 500;
+  color: #8b9cb3;
+}
+
+.tree-nested-folder {
+  list-style: none;
+}
+
+.tree-nested-folder > .folder-block {
+  margin-left: 0;
 }
 
 .tree-children {
@@ -208,6 +313,7 @@
 }
 
 .sidebar-foot {
+  flex-shrink: 0;
   font-size: 10px;
   padding: 6px 8px;
   color: #6e7681;
@@ -279,6 +385,23 @@
   border-radius: 0;
 }
 
+.moba-tabs .tab[draggable="true"] {
+  cursor: grab;
+}
+
+.moba-tabs .tab.tab-dragging {
+  cursor: grabbing;
+  opacity: 0.55;
+}
+
+.moba-tabs .tab.tab-drop-before {
+  box-shadow: inset 2px 0 0 #e87832;
+}
+
+.moba-tabs .tab.tab-drop-after {
+  box-shadow: inset -2px 0 0 #e87832;
+}
+
 .moba-tabs .tab.active {
   background: #0c0c0c;
   color: #fff;
@@ -332,7 +455,6 @@
 }
 
 .file-panel {
-  width: 280px;
   border-left: 1px solid #3c3c3c;
   background: #1e1e1e;
   display: flex;
@@ -599,6 +721,58 @@
   color: #9cdcfe;
   text-transform: uppercase;
   letter-spacing: 0.04em;
+}
+
+.tunnel-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding: 8px;
+  border: 1px solid #2d3a4d;
+  border-radius: 4px;
+  background: rgba(0, 0, 0, 0.15);
+}
+
+.tunnel-row .tunnel-port {
+  flex: 0 0 88px;
+}
+
+.tunnel-row .tunnel-bind {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: #9db0c4;
+  padding-bottom: 6px;
+  cursor: pointer;
+}
+
+.tunnel-remove {
+  flex: 0 0 auto;
+  width: 28px;
+  height: 28px;
+  margin-bottom: 2px;
+  padding: 0;
+  font-size: 18px;
+  line-height: 1;
+  border-radius: 3px;
+  border: 1px solid #3d4f66;
+  background: #1a2332;
+  color: #e6edf3;
+  cursor: pointer;
+}
+
+.tunnel-add {
+  margin-top: 4px;
+  padding: 5px 10px;
+  font-size: 12px;
+  border-radius: 3px;
+  border: 1px dashed #3d4f66;
+  background: transparent;
+  color: #8ab4f8;
+  cursor: pointer;
 }
 
 .form-row {

@@ -20,6 +20,8 @@ wails build -nopackage -nsis=false -webview2 embed
 
 Salida: `build/bin/MobagPDM.exe` (WebView2 embebido, más portable en Windows 10).
 
+Con `-nopackage`, Wails **no** embebe el icono en el `.exe`; el proyecto incluye `rsrc_windows_amd64.syso` en la raíz (generado con `go-winres`). Si cambias el icono, ejecuta `python scripts/generate_app_icon.py` antes de compilar.
+
 ## Desarrollo
 
 ```powershell
@@ -40,6 +42,8 @@ Compila los auxiliares junto al `.exe`:
 go build -o build/bin/mobagpdm-mcp.exe ./cmd/mobagpdm-mcp
 go build -o build/bin/mobagpdm-cli.exe ./cmd/mobagpdm-cli
 ```
+
+Los tres `.exe` usan el mismo icono (`build/appicon.png`). Tras cambiar el diseño: `python scripts/generate_app_icon.py`, luego `go generate ./cmd/mobagpdm-cli ./cmd/mobagpdm-mcp` y recompilar.
 
 Ejemplo de configuración MCP en Cursor (`.cursor/mcp.json`):
 
@@ -79,6 +83,7 @@ Herramientas MCP: `mobagpdm_list_servers`, `mobagpdm_connect`, `mobagpdm_exec`, 
 - Lista de servidores con carpetas
 - Terminal SSH (xterm.js)
 - Autenticación por contraseña, llave **PEM** (EC2/AWS), **PPK** (PuTTY), passphrase y certificado OpenSSH
+- **Túneles locales** por sesión (estilo PuTTY): reenvío `127.0.0.1:puerto` → destino vía SSH (p. ej. bastión → RDS)
 - Atajos de usuario habituales en EC2 (`ec2-user`, `ubuntu`, etc.)
 - Panel SFTP: navegar, subir y descargar
 - Editor remoto (Monaco) con guardado seguro en servidor

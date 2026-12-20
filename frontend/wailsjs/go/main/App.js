@@ -106,6 +106,10 @@ export function SaveServer(arg1) {
   return window['go']['main']['App']['SaveServer'](arg1);
 }
 
+export function SaveTerminalOutput(arg1, arg2) {
+  return window['go']['main']['App']['SaveTerminalOutput'](arg1, arg2);
+}
+
 export function SftpDownload(arg1, arg2, arg3) {
   return window['go']['main']['App']['SftpDownload'](arg1, arg2, arg3);
 }

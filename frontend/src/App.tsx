@@ -13,6 +13,7 @@ import {
   ReadRemoteFile,
   SaveFolder,
   SaveServer,
+  SaveTerminalOutput,
   SftpDownload,
   SftpDownloadToDir,
   SftpList,
@@ -25,6 +26,7 @@ import {
 } from "../wailsjs/go/main/App";
 import { EventsOn } from "../wailsjs/runtime/runtime";
 import { config } from "../wailsjs/go/models";
+import { serverProfileDuplicate } from "./duplicateServer";
 import { ServerSidebar } from "./components/ServerSidebar";
 import { ServerModal } from "./components/ServerModal";
 import { TabBar } from "./components/TabBar";
@@ -40,6 +42,8 @@ import { AgentHubView, type AgentHubSubView } from "./components/AgentHubView";
 import type { ConnectResult, FileEntry, StoreData, TabState, ServerProfile } from "./types";
 import { formatAppError } from "./types";
 import { AGENT_HUB_TAB, AGENT_HUB_TAB_ID } from "./types";
+import { PanelResizeHandle } from "./components/PanelResizeHandle";
+import { usePanelLayout } from "./hooks/usePanelLayout";
 import "./App.css";
 
 const AGENT_IDLE_MS = 45_000;
@@ -80,15 +84,31 @@ export default function App() {
   const [pendingServerId, setPendingServerId] = useState<string | null>(null);
   const [pendingConnectPassphrase, setPendingConnectPassphrase] = useState("");
   const [passphrasePrompt, setPassphrasePrompt] = useState<{ serverId: string; error?: string } | null>(null);
+  const [pendingReconnectTabId, setPendingReconnectTabId] = useState<string | null>(null);
   const [filesBySession, setFilesBySession] = useState<Record<string, { path: string; entries: FileEntry[] }>>({});
   const [status, setStatus] = useState("");
   const [selectedServerId, setSelectedServerId] = useState<string | null>(null);
   const [connectingId, setConnectingId] = useState<string | null>(null);
   const [folderModalOpen, setFolderModalOpen] = useState(false);
+  const [folderModalParentId, setFolderModalParentId] = useState("");
   const [serverToDelete, setServerToDelete] = useState<ServerProfile | null>(null);
   const [commandHistoryOpen, setCommandHistoryOpen] = useState(false);
 
+  const {
+    sidebarWidth,
+    filePanelWidth,
+    sidebarCollapsed,
+    filePanelCollapsed,
+    patch: patchPanelLayout,
+    nudgeSidebarWidth,
+    nudgeFilePanelWidth,
+    flushWidths,
+  } = usePanelLayout();
+
   const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) ?? null, [tabs, activeTabId]);
+  const showFilePanel =
+    activeTab?.kind === "terminal" && !activeTab.sessionStopped && !filePanelCollapsed;
+  const showFilePanelRail = activeTab?.kind === "terminal" && !activeTab.sessionStopped && filePanelCollapsed;
 
   const scheduleAgentIdleHide = useCallback(() => {
     window.clearTimeout(agentIdleRef.current);
@@ -139,16 +159,20 @@ export default function App() {
   }, [showAgentSection, activeTabId]);
 
   const refreshConfig = useCallback(async () => {
-    const cfg = await GetConfig();
+    const raw = await GetConfig();
+    const cfg = config.StoreData.createFrom(raw);
     setStore({
-      folders: cfg.folders ?? [],
-      servers: (cfg.servers ?? []) as ServerProfile[],
+      folders: [...(cfg.folders ?? [])],
+      servers: [...(cfg.servers ?? [])] as ServerProfile[],
     });
   }, []);
 
   useEffect(() => {
     void refreshConfig();
     void GetDataDir().then(setDataDir);
+    return EventsOn("config-updated", () => {
+      void refreshConfig();
+    });
   }, [refreshConfig]);
 
   useEffect(() => {
@@ -298,6 +322,7 @@ export default function App() {
         setConnectingId(null);
       }
       if (result.needsTrust && result.unknownHost && !retryTrust) {
+        setPassphrasePrompt(null);
         setTrust(result);
         setPendingServerId(serverId);
         setPendingConnectPassphrase(connectPassphrase);
@@ -328,6 +353,7 @@ export default function App() {
         title: server?.name ?? "SSH",
         serverId,
         sessionId: result.sessionId,
+        sessionStopped: false,
       };
       setTabs((prev) => [...userTabsOnly(prev), tab]);
       setActiveTabId(tab.id);
@@ -337,6 +363,83 @@ export default function App() {
     },
     [refreshFiles, store.servers],
   );
+
+  const reconnectTerminalTab = useCallback(
+    async (tabId: string, connectPassphrase = "") => {
+      const tab = tabs.find((t) => t.id === tabId);
+      if (!tab || tab.kind !== "terminal") return;
+      setConnectingId(tab.serverId);
+      setStatus("Reconectando...");
+      let result: ConnectResult;
+      try {
+        await Disconnect(tab.sessionId);
+        result = await Connect(tab.serverId, connectPassphrase);
+      } finally {
+        setConnectingId(null);
+      }
+      if (result.needsTrust && result.unknownHost) {
+        setPassphrasePrompt(null);
+        setTrust(result);
+        setPendingServerId(tab.serverId);
+        setPendingReconnectTabId(tabId);
+        setPendingConnectPassphrase(connectPassphrase);
+        setStatus("Confirma la huella del servidor");
+        return;
+      }
+      if (result.needsPassphrase && !connectPassphrase) {
+        setPendingReconnectTabId(tabId);
+        setPassphrasePrompt({ serverId: tab.serverId });
+        setStatus("Se necesita la passphrase de la llave");
+        return;
+      }
+      if (result.errorMessage) {
+        setStatus(result.errorMessage);
+        return;
+      }
+      if (!result.sessionId) {
+        setStatus("No se obtuvo sesión");
+        return;
+      }
+      setFilesBySession((prev) => {
+        const next = { ...prev };
+        delete next[tab.sessionId];
+        return next;
+      });
+      patchTab(tabId, { sessionId: result.sessionId, sessionStopped: false });
+      setStatus("Conectado");
+      void refreshFiles(result.sessionId, "/");
+    },
+    [tabs, patchTab, refreshFiles],
+  );
+
+  const saveTerminalToFile = useCallback(async (tabTitle: string, text: string) => {
+    const base = tabTitle.replace(/[^\w.-]+/g, "_").replace(/^_|_$/g, "") || "terminal";
+    const defaultName = `${base}-${new Date().toISOString().slice(0, 19).replace(/:/g, "-")}.txt`;
+    try {
+      const path = await SaveTerminalOutput(defaultName, text);
+      if (path) setStatus(`Salida guardada: ${path}`);
+    } catch (e) {
+      setStatus(String(e));
+    }
+  }, []);
+
+  const reorderSessionTabs = useCallback((fromId: string, targetId: string, place: "before" | "after") => {
+    if (fromId === targetId) return;
+    setTabs((prev) => {
+      const agent = prev.find((t) => t.kind === "agent-hub");
+      const user = userTabsOnly(prev);
+      const fromIdx = user.findIndex((t) => t.id === fromId);
+      const targetIdx = user.findIndex((t) => t.id === targetId);
+      if (fromIdx < 0 || targetIdx < 0) return prev;
+      let insertAt = place === "before" ? targetIdx : targetIdx + 1;
+      if (fromIdx < insertAt) insertAt -= 1;
+      if (fromIdx === insertAt) return prev;
+      const next = [...user];
+      const [moved] = next.splice(fromIdx, 1);
+      next.splice(insertAt, 0, moved!);
+      return agent ? [...next, agent] : next;
+    });
+  }, []);
 
   const closeTab = useCallback(
     async (tabId: string) => {
@@ -368,9 +471,15 @@ export default function App() {
     setTrust(null);
     const sid = pendingServerId;
     const pass = pendingConnectPassphrase;
+    const reconnectTab = pendingReconnectTabId;
     setPendingServerId(null);
+    setPendingReconnectTabId(null);
     setPendingConnectPassphrase("");
-    await openSessionTab(sid, true, pass);
+    if (reconnectTab) {
+      await reconnectTerminalTab(reconnectTab, pass);
+    } else {
+      await openSessionTab(sid, true, pass);
+    }
   };
 
   const openEditor = async (remotePath: string) => {
@@ -399,15 +508,29 @@ export default function App() {
 
   return (
     <div className="app-root">
-      <ServerSidebar
-        store={store}
-        dataDir={dataDir}
-        selectedId={selectedServerId}
-        connectingId={connectingId}
-        agentPanelOpen={agentPinned}
-        agentBusy={agentLive && !agentPinned}
-        showAgentSection={showAgentSection}
-        onToggleAgentPanel={toggleAgentPanel}
+      {sidebarCollapsed ? (
+        <button
+          type="button"
+          className="panel-rail panel-rail-left"
+          title="Mostrar panel de sesiones"
+          aria-label="Mostrar panel de sesiones"
+          onClick={() => patchPanelLayout({ sidebarCollapsed: false })}
+        >
+          ›
+        </button>
+      ) : (
+        <>
+          <div className="sidebar-shell" style={{ width: sidebarWidth }}>
+            <ServerSidebar
+              store={store}
+              dataDir={dataDir}
+              selectedId={selectedServerId}
+              connectingId={connectingId}
+              agentPanelOpen={agentPinned}
+              agentBusy={agentLive && !agentPinned}
+              showAgentSection={showAgentSection}
+              onCollapse={() => patchPanelLayout({ sidebarCollapsed: true })}
+              onToggleAgentPanel={toggleAgentPanel}
         onOpenAgentBitacora={() => {
           setAgentPinned(true);
           setAgentLive(true);
@@ -430,11 +553,29 @@ export default function App() {
           })
         }
         onEditServer={(s) => setModalServer(s)}
+        onDuplicateServer={async (s) => {
+          const newId = crypto.randomUUID();
+          const copy = serverProfileDuplicate(
+            s,
+            store.servers.map((x) => x.name),
+          );
+          await SaveServer(new config.ServerProfile({ ...copy, id: newId }));
+          await refreshConfig();
+          setSelectedServerId(newId);
+          setStatus(`Duplicado: ${copy.name}`);
+        }}
         onDeleteServer={(id) => {
           const server = store.servers.find((s) => s.id === id);
           if (server) setServerToDelete(server);
         }}
-        onAddFolder={() => setFolderModalOpen(true)}
+        onAddFolder={() => {
+          setFolderModalParentId("");
+          setFolderModalOpen(true);
+        }}
+        onAddSubFolder={(parentId) => {
+          setFolderModalParentId(parentId);
+          setFolderModalOpen(true);
+        }}
         onDeleteFolder={async (id) => {
           if (!confirm("¿Eliminar carpeta y servidores dentro?")) return;
           await DeleteFolder(id);
@@ -447,9 +588,30 @@ export default function App() {
           await SaveServer(new config.ServerProfile({ ...s, folderId: targetFolderId, port: s.port || 22 }));
           await refreshConfig();
         }}
-      />
+        onMoveFolderToParent={async (folderId, parentId) => {
+          const f = store.folders.find((x) => x.id === folderId);
+          const targetParentId = parentId ?? "";
+          if (!f || (f.parentId ?? "") === targetParentId) return;
+          await SaveFolder(new config.Folder({ id: f.id, name: f.name, parentId: targetParentId }));
+          await refreshConfig();
+        }}
+            />
+          </div>
+          <PanelResizeHandle
+            label="Redimensionar panel de sesiones"
+            onDelta={nudgeSidebarWidth}
+            onDragEnd={flushWidths}
+          />
+        </>
+      )}
       <main className="main-pane">
-        <TabBar tabs={tabs} activeId={activeTabId} onSelect={setActiveTabId} onClose={(id) => void closeTab(id)} />
+        <TabBar
+          tabs={tabs}
+          activeId={activeTabId}
+          onSelect={setActiveTabId}
+          onClose={(id) => void closeTab(id)}
+          onReorder={reorderSessionTabs}
+        />
         <div className="workspace">
           {tabs.length === 0 ? (
             <div className="empty-state">
@@ -478,8 +640,13 @@ export default function App() {
                     <div key={t.id} className={t.id === activeTab.id ? "terminal-wrap" : "terminal-wrap hidden"}>
                       <TerminalView
                         sessionId={t.sessionId}
+                        sessionStopped={t.sessionStopped}
                         onData={(b64) => TerminalInput(t.sessionId, b64)}
                         onResize={(c, r) => TerminalResize(t.sessionId, c, r)}
+                        onSessionStopped={() => patchTab(t.id, { sessionStopped: true })}
+                        onExitTab={() => void closeTab(t.id)}
+                        onRestartSession={() => void reconnectTerminalTab(t.id)}
+                        onSaveOutput={(text) => void saveTerminalToFile(t.title, text)}
                       />
                     </div>
                   ))}
@@ -495,35 +662,56 @@ export default function App() {
                     />
                   ))}
               </div>
-              {activeTab.kind === "terminal" && (
-                <FilePanel
-                  path={filePath}
-                  entries={fileEntries}
-                  onNavigate={(p) => void refreshFiles(activeTab.sessionId, p)}
-                  onOpenFile={(p) => void openEditor(p)}
-                  onUpload={async () => {
-                    const locals = await PickOpenFiles();
-                    if (!locals?.length) return;
-                    await uploadLocals(activeTab.sessionId, locals, filePath, filePath);
-                  }}
-                  onUploadPaths={(locals, dest) => {
-                    void uploadLocals(activeTab.sessionId, locals, dest, filePath);
-                  }}
-                  onDownload={async (remote) => {
-                    const name = remote.split("/").pop() ?? "download";
-                    const local = await PickSaveFile(name);
-                    if (!local) return;
-                    await SftpDownload(activeTab.sessionId, remote, local);
-                    setStatus(`Descargado: ${local}`);
-                  }}
-                  onDownloadMany={(remotes) => {
-                    void downloadManyToPickedDir(activeTab.sessionId, remotes);
-                  }}
-                  onNativeDrag={(items) => {
-                    void startNativeDrag(activeTab.sessionId, items);
-                  }}
-                  onRefresh={() => void refreshFiles(activeTab.sessionId, filePath)}
-                />
+              {showFilePanelRail && (
+                <button
+                  type="button"
+                  className="panel-rail panel-rail-right"
+                  title="Mostrar panel SFTP"
+                  aria-label="Mostrar panel SFTP"
+                  onClick={() => patchPanelLayout({ filePanelCollapsed: false })}
+                >
+                  ‹
+                </button>
+              )}
+              {showFilePanel && (
+                <>
+                  <PanelResizeHandle
+                    label="Redimensionar panel SFTP"
+                    onDelta={nudgeFilePanelWidth}
+                    onDragEnd={flushWidths}
+                  />
+                  <div className="file-panel-shell" style={{ width: filePanelWidth }}>
+                    <FilePanel
+                      path={filePath}
+                      entries={fileEntries}
+                      onCollapse={() => patchPanelLayout({ filePanelCollapsed: true })}
+                      onNavigate={(p) => void refreshFiles(activeTab.sessionId, p)}
+                      onOpenFile={(p) => void openEditor(p)}
+                      onUpload={async () => {
+                        const locals = await PickOpenFiles();
+                        if (!locals?.length) return;
+                        await uploadLocals(activeTab.sessionId, locals, filePath, filePath);
+                      }}
+                      onUploadPaths={(locals, dest) => {
+                        void uploadLocals(activeTab.sessionId, locals, dest, filePath);
+                      }}
+                      onDownload={async (remote) => {
+                        const name = remote.split("/").pop() ?? "download";
+                        const local = await PickSaveFile(name);
+                        if (!local) return;
+                        await SftpDownload(activeTab.sessionId, remote, local);
+                        setStatus(`Descargado: ${local}`);
+                      }}
+                      onDownloadMany={(remotes) => {
+                        void downloadManyToPickedDir(activeTab.sessionId, remotes);
+                      }}
+                      onNativeDrag={(items) => {
+                        void startNativeDrag(activeTab.sessionId, items);
+                      }}
+                      onRefresh={() => void refreshFiles(activeTab.sessionId, filePath)}
+                    />
+                  </div>
+                </>
               )}
             </>
           )}
@@ -542,27 +730,39 @@ export default function App() {
           }}
         />
       )}
-      {trust?.unknownHost && (
-        <HostTrustModal host={trust.unknownHost} onAccept={() => void onTrust()} onCancel={() => setTrust(null)} />
-      )}
       {passphrasePrompt && (
         <PassphraseModal
           serverName={store.servers.find((s) => s.id === passphrasePrompt.serverId)?.name ?? "servidor"}
           error={passphrasePrompt.error}
           onClose={() => {
             setPassphrasePrompt(null);
+            setPendingReconnectTabId(null);
             setStatus("");
           }}
-          onSubmit={(passphrase) => void openSessionTab(passphrasePrompt.serverId, false, passphrase)}
+          onSubmit={(passphrase) => {
+            const serverId = passphrasePrompt.serverId;
+            const reconnectTab = pendingReconnectTabId;
+            setPassphrasePrompt(null);
+            setPendingReconnectTabId(null);
+            if (reconnectTab) {
+              void reconnectTerminalTab(reconnectTab, passphrase);
+            } else {
+              void openSessionTab(serverId, false, passphrase);
+            }
+          }}
         />
+      )}
+      {trust?.unknownHost && (
+        <HostTrustModal host={trust.unknownHost} onAccept={() => void onTrust()} onCancel={() => setTrust(null)} />
       )}
       {folderModalOpen && (
         <FolderNameModal
           onClose={() => setFolderModalOpen(false)}
           onSave={async (name) => {
-            await SaveFolder(new config.Folder({ id: "", name, parentId: "" }));
+            await SaveFolder(new config.Folder({ id: "", name, parentId: folderModalParentId }));
             await refreshConfig();
             setFolderModalOpen(false);
+            setFolderModalParentId("");
           }}
         />
       )}

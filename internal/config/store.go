@@ -56,10 +56,18 @@ func (s *Store) save() error {
 	return os.WriteFile(s.path, raw, 0o600)
 }
 
+func cloneStoreData(d StoreData) StoreData {
+	folders := make([]Folder, len(d.Folders))
+	copy(folders, d.Folders)
+	servers := make([]ServerProfile, len(d.Servers))
+	copy(servers, d.Servers)
+	return StoreData{Folders: folders, Servers: servers}
+}
+
 func (s *Store) Get() StoreData {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.data
+	return cloneStoreData(s.data)
 }
 
 func (s *Store) Set(data StoreData) error {

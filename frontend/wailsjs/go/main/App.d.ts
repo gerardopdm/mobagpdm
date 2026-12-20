@@ -57,6 +57,8 @@ export function SaveFolder(arg1:config.Folder):Promise<void>;
 
 export function SaveServer(arg1:config.ServerProfile):Promise<void>;
 
+export function SaveTerminalOutput(arg1:string,arg2:string):Promise<string>;
+
 export function SftpDownload(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SftpDownloadToDir(arg1:string,arg2:string,arg3:string):Promise<string>;

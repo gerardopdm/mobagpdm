@@ -1,3 +1,11 @@
+/** Reenvío local (PuTTY «L»): localhost:localPort → destino vía SSH. */
+export interface LocalTunnel {
+  localPort: number;
+  remoteHost: string;
+  remotePort: number;
+  bindAll?: boolean;
+}
+
 export interface ServerProfile {
   id: string;
   name: string;
@@ -10,6 +18,7 @@ export interface ServerProfile {
   privateKeyPath?: string;
   passphrase?: string;
   certPath?: string;
+  tunnels?: LocalTunnel[];
 }
 
 export interface Folder {
@@ -74,6 +83,8 @@ export interface TabState {
   modTime?: number;
   /** Contenido cargado al abrir la pestaña (evita releer y condiciones de carrera). */
   editorContent?: string;
+  /** SSH/shell finalizó; mostrar menú estilo MobaXterm en la terminal. */
+  sessionStopped?: boolean;
 }
 
 export function formatAppError(e: unknown): string {

@@ -99,6 +99,24 @@ export namespace config {
 	        this.parentId = source["parentId"];
 	    }
 	}
+	export class LocalTunnel {
+	    localPort: number;
+	    remoteHost: string;
+	    remotePort: number;
+	    bindAll?: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new LocalTunnel(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.localPort = source["localPort"];
+	        this.remoteHost = source["remoteHost"];
+	        this.remotePort = source["remotePort"];
+	        this.bindAll = source["bindAll"];
+	    }
+	}
 	export class ServerProfile {
 	    id: string;
 	    name: string;
@@ -111,6 +129,7 @@ export namespace config {
 	    privateKeyPath?: string;
 	    passphrase?: string;
 	    certPath?: string;
+	    tunnels?: LocalTunnel[];
 	
 	    static createFrom(source: any = {}) {
 	        return new ServerProfile(source);
@@ -129,7 +148,26 @@ export namespace config {
 	        this.privateKeyPath = source["privateKeyPath"];
 	        this.passphrase = source["passphrase"];
 	        this.certPath = source["certPath"];
+	        this.tunnels = this.convertValues(source["tunnels"], LocalTunnel);
 	    }
+	
+		convertValues(a: any, classs: any, asMap: boolean = false): any {
+		    if (!a) {
+		        return a;
+		    }
+		    if (a.slice && a.map) {
+		        return (a as any[]).map(elem => this.convertValues(elem, classs));
+		    } else if ("object" === typeof a) {
+		        if (asMap) {
+		            for (const key of Object.keys(a)) {
+		                a[key] = new classs(a[key]);
+		            }
+		            return a;
+		        }
+		        return new classs(a);
+		    }
+		    return a;
+		}
 	}
 	export class StoreData {
 	    folders: Folder[];

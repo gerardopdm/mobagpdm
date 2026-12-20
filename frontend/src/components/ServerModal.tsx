@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { PickCertFile, PickPrivateKeyFile } from "../../wailsjs/go/main/App";
-import type { Folder, ServerProfile } from "../types";
+import { folderOptionsTree } from "../folderUtils";
+import type { Folder, LocalTunnel, ServerProfile } from "../types";
 import { ModalBackdrop } from "./ModalBackdrop";
 
 const AWS_USERS = [
@@ -39,9 +40,13 @@ export function ServerModal({
   initial: ServerProfile | null;
   folders: Folder[];
   onClose: () => void;
-  onSave: (s: ServerProfile) => void;
+  onSave: (s: ServerProfile) => void | Promise<void>;
 }) {
-  const [form, setForm] = useState<ServerProfile>(initial ? { ...initial, port: initial.port || 22 } : { ...empty });
+  const [form, setForm] = useState<ServerProfile>(() =>
+    initial
+      ? { ...initial, port: initial.port || 22, tunnels: initial.tunnels ? [...initial.tunnels] : [] }
+      : { ...empty, tunnels: [] },
+  );
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -54,7 +59,22 @@ export function ServerModal({
 
   const keyHelp = useMemo(() => keyHint(form.privateKeyPath), [form.privateKeyPath]);
 
+  const [saving, setSaving] = useState(false);
+
+  const updateTunnel = (index: number, patch: Partial<LocalTunnel>) => {
+    setForm((f) => {
+      const list = [...(f.tunnels ?? [])];
+      list[index] = { ...list[index], ...patch };
+      return { ...f, tunnels: list };
+    });
+  };
+
+  const removeTunnel = (index: number) => {
+    setForm((f) => ({ ...f, tunnels: (f.tunnels ?? []).filter((_, i) => i !== index) }));
+  };
+
   const submit = () => {
+    if (saving) return;
     if (!form.name.trim() || !form.host.trim() || !form.username.trim()) {
       setError("Nombre, host y usuario son obligatorios.");
       return;
@@ -63,15 +83,33 @@ export function ServerModal({
       setError("Indica la ruta de la llave privada (.pem o .ppk).");
       return;
     }
+    let tunnels: LocalTunnel[] | undefined;
+    try {
+      tunnels = normalizeTunnelsForSave(form.tunnels);
+    } catch (e) {
+      setError(String(e));
+      return;
+    }
     setError("");
-    onSave({ ...form, name: form.name.trim(), host: form.host.trim(), username: form.username.trim() });
+    setSaving(true);
+    void Promise.resolve(
+      onSave({
+        ...form,
+        name: form.name.trim(),
+        host: form.host.trim(),
+        username: form.username.trim(),
+        tunnels,
+      }),
+    )
+      .catch((e) => setError(String(e)))
+      .finally(() => setSaving(false));
   };
 
   return (
     <ModalBackdrop onClose={onClose}>
       <div className="modal modal-scroll" onMouseDown={(e) => e.stopPropagation()}>
         <header className="modal-header">
-          <h2>{initial ? "Editar servidor" : "Nuevo servidor"}</h2>
+          <h2>{initial?.id ? "Editar servidor" : "Nuevo servidor"}</h2>
           <button type="button" className="icon-btn modal-x" onClick={onClose} title="Cerrar">
             ×
           </button>
@@ -110,9 +148,9 @@ export function ServerModal({
             Carpeta
             <select value={form.folderId} onChange={(e) => setForm({ ...form, folderId: e.target.value })}>
               <option value="">(ninguna)</option>
-              {folders.map((f) => (
+              {folderOptionsTree(folders).map((f) => (
                 <option key={f.id} value={f.id}>
-                  {f.name}
+                  {f.label}
                 </option>
               ))}
             </select>
@@ -204,19 +242,110 @@ export function ServerModal({
           )}
         </section>
 
+        <section className="form-section">
+          <h3>Túneles locales</h3>
+          <p className="field-hint">
+            Estilo PuTTY (L): al abrir la sesión, un puerto en esta PC se reenvía al destino a través del servidor SSH
+            (p. ej. 3307 → RDS:3306).
+          </p>
+          {(form.tunnels ?? []).map((t, idx) => (
+            <div key={idx} className="tunnel-row">
+              <label className="tunnel-port">
+                Puerto local
+                <input
+                  type="number"
+                  value={t.localPort || ""}
+                  onChange={(e) => updateTunnel(idx, { localPort: Number(e.target.value) || 0 })}
+                  placeholder="3307"
+                />
+              </label>
+              <label className="grow">
+                Destino (host)
+                <input
+                  value={t.remoteHost}
+                  onChange={(e) => updateTunnel(idx, { remoteHost: e.target.value })}
+                  placeholder="mi-db.rds.amazonaws.com"
+                />
+              </label>
+              <label className="tunnel-port">
+                Puerto
+                <input
+                  type="number"
+                  value={t.remotePort || ""}
+                  onChange={(e) => updateTunnel(idx, { remotePort: Number(e.target.value) || 0 })}
+                  placeholder="3306"
+                />
+              </label>
+              <label className="tunnel-bind" title="Equivalente a «Local ports accept connections from other hosts»">
+                <input
+                  type="checkbox"
+                  checked={!!t.bindAll}
+                  onChange={(e) => updateTunnel(idx, { bindAll: e.target.checked })}
+                />
+                LAN
+              </label>
+              <button type="button" className="tunnel-remove" title="Quitar" onClick={() => removeTunnel(idx)}>
+                ×
+              </button>
+            </div>
+          ))}
+          <button
+            type="button"
+            className="tunnel-add"
+            onClick={() => setForm((f) => ({ ...f, tunnels: [...(f.tunnels ?? []), defaultTunnel()] }))}
+          >
+            + Añadir túnel
+          </button>
+        </section>
+
         {error && <p className="form-error">{error}</p>}
 
         <div className="modal-actions">
           <button type="button" onClick={onClose}>
             Cancelar
           </button>
-          <button type="button" className="primary" onClick={submit}>
-            Guardar
+          <button type="button" className="primary" onClick={submit} disabled={saving}>
+            {saving ? "Guardando…" : "Guardar"}
           </button>
         </div>
       </div>
     </ModalBackdrop>
   );
+}
+
+function defaultTunnel(): LocalTunnel {
+  return { localPort: 0, remoteHost: "", remotePort: 3306 };
+}
+
+function tunnelIsEmpty(t: LocalTunnel): boolean {
+  return !t.localPort && !t.remoteHost.trim() && !t.remotePort;
+}
+
+function normalizeTunnelsForSave(tunnels?: LocalTunnel[]): LocalTunnel[] | undefined {
+  const list = (tunnels ?? []).filter((t) => !tunnelIsEmpty(t));
+  if (list.length === 0) return undefined;
+  const ports = new Set<number>();
+  for (const t of list) {
+    if (t.localPort < 1 || t.localPort > 65535) {
+      throw new Error(`Puerto local inválido (${t.localPort || "vacío"}).`);
+    }
+    if (!t.remoteHost.trim()) {
+      throw new Error(`Indica el host de destino para el túnel local ${t.localPort}.`);
+    }
+    if (t.remotePort < 1 || t.remotePort > 65535) {
+      throw new Error(`Puerto remoto inválido en el túnel local ${t.localPort}.`);
+    }
+    if (ports.has(t.localPort)) {
+      throw new Error(`Puerto local ${t.localPort} duplicado.`);
+    }
+    ports.add(t.localPort);
+  }
+  return list.map((t) => ({
+    localPort: t.localPort,
+    remoteHost: t.remoteHost.trim(),
+    remotePort: t.remotePort,
+    ...(t.bindAll ? { bindAll: true } : {}),
+  }));
 }
 
 function AwsPresets({ onPick }: { onPick: (user: string) => void }) {

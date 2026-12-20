@@ -15,6 +15,7 @@ export function FilePanel({
   onDownloadMany,
   onNativeDrag,
   onRefresh,
+  onCollapse,
 }: {
   path: string;
   entries: FileEntry[];
@@ -26,6 +27,7 @@ export function FilePanel({
   onDownloadMany: (paths: string[]) => void;
   onNativeDrag: (entries: FileEntry[]) => void;
   onRefresh: () => void;
+  onCollapse: () => void;
 }) {
   const parent = path === "/" ? "/" : path.replace(/\/[^/]+$/, "") || "/";
   const [pathDraft, setPathDraft] = useState(path);
@@ -137,6 +139,15 @@ export function FilePanel({
       title="Arrastra archivos aquí para subirlos. Arrastra al Explorador para descargarlos."
     >
       <div className="file-toolbar">
+        <button
+          type="button"
+          className="panel-collapse-btn"
+          onClick={onCollapse}
+          title="Ocultar panel SFTP"
+          aria-label="Ocultar panel SFTP"
+        >
+          »
+        </button>
         <button type="button" onClick={() => onNavigate(parent)} disabled={path === "/"}>
           ↑
         </button>

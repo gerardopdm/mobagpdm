@@ -1,28 +1,36 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react";
-import type { ServerProfile, StoreData } from "../types";
+import { canMoveFolder, childFolders, folderVisibleInFilter, normId, serverCountInFolderTree } from "../folderUtils";
+import type { Folder, ServerProfile, StoreData } from "../types";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 
 const SERVER_DRAG_MIME = "application/x-mobagpdm-server-id";
+const FOLDER_DRAG_MIME = "application/x-mobagpdm-folder-id";
 const ROOT_DROP = "__root__";
-
-function normFolderId(folderId?: string) {
-  return folderId ?? "";
-}
 
 function readServerDragId(dt: DataTransfer, fallback: string | null) {
   const custom = dt.getData(SERVER_DRAG_MIME);
   if (custom) return custom;
   const plain = dt.getData("text/plain");
-  if (plain) return plain;
+  if (plain && !dt.getData(FOLDER_DRAG_MIME)) return plain;
   return fallback ?? "";
+}
+
+function readFolderDragId(dt: DataTransfer, fallback: string | null) {
+  return dt.getData(FOLDER_DRAG_MIME) || fallback || "";
 }
 
 function isServerDragEvent(e: DragEvent, draggingServerId: string | null) {
   if (draggingServerId) return true;
   const types = e.dataTransfer.types;
   if (types.includes(SERVER_DRAG_MIME)) return true;
+  if (types.includes(FOLDER_DRAG_MIME)) return false;
   if (types.includes("text/plain") && e.dataTransfer.effectAllowed === "move") return true;
   return false;
+}
+
+function isFolderDragEvent(e: DragEvent, draggingFolderId: string | null) {
+  if (draggingFolderId) return true;
+  return e.dataTransfer.types.includes(FOLDER_DRAG_MIME);
 }
 
 type MenuState =
@@ -40,15 +48,19 @@ export function ServerSidebar({
   onAddServer,
   onAddServerInFolder,
   onEditServer,
+  onDuplicateServer,
   onDeleteServer,
   onAddFolder,
+  onAddSubFolder,
   onDeleteFolder,
   onMoveServerToFolder,
+  onMoveFolderToParent,
   agentPanelOpen,
   agentBusy,
   showAgentSection,
   onToggleAgentPanel,
   onOpenAgentBitacora,
+  onCollapse,
 }: {
   store: StoreData;
   dataDir: string;
@@ -59,53 +71,81 @@ export function ServerSidebar({
   showAgentSection: boolean;
   onToggleAgentPanel: () => void;
   onOpenAgentBitacora: () => void;
+  onCollapse: () => void;
   onSelect: (id: string) => void;
   onConnect: (id: string) => void;
   onAddServer: () => void;
   onAddServerInFolder: (folderId: string) => void;
   onEditServer: (s: ServerProfile) => void;
+  onDuplicateServer: (s: ServerProfile) => void;
   onDeleteServer: (id: string) => void;
   onAddFolder: () => void;
+  onAddSubFolder: (parentFolderId: string) => void;
   onDeleteFolder: (id: string) => void;
   onMoveServerToFolder: (serverId: string, folderId: string) => void;
+  onMoveFolderToParent: (folderId: string, parentId: string) => void;
 }) {
   const [filter, setFilter] = useState("");
   const [menu, setMenu] = useState<MenuState>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const draggingServerIdRef = useRef<string | null>(null);
+  const draggingFolderIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const clear = () => {
       draggingServerIdRef.current = null;
+      draggingFolderIdRef.current = null;
       setDropTarget(null);
     };
     window.addEventListener("dragend", clear);
     return () => window.removeEventListener("dragend", clear);
   }, []);
 
-  const handleServerDrop = (e: DragEvent, targetFolderId: string) => {
+  const handleDropOnParent = (e: DragEvent, targetParentId: string, highlightKey: string) => {
     e.preventDefault();
     e.stopPropagation();
     setDropTarget(null);
+
+    const folderId = readFolderDragId(e.dataTransfer, draggingFolderIdRef.current);
+    if (folderId) {
+      draggingFolderIdRef.current = null;
+      const parentId = normId(targetParentId);
+      if (!canMoveFolder(store.folders, folderId, parentId)) return;
+      const folder = store.folders.find((f) => f.id === folderId);
+      if (!folder || normId(folder.parentId) === parentId) return;
+      onMoveFolderToParent(folderId, parentId);
+      return;
+    }
+
     const serverId = readServerDragId(e.dataTransfer, draggingServerIdRef.current);
     draggingServerIdRef.current = null;
     if (!serverId) return;
     const server = store.servers.find((s) => s.id === serverId);
-    const target = normFolderId(targetFolderId);
-    if (!server || normFolderId(server.folderId) === target) return;
+    const target = normId(targetParentId);
+    if (!server || normId(server.folderId) === target) return;
     onMoveServerToFolder(serverId, target);
   };
 
-  const allowServerDrop = (e: DragEvent, highlight: string) => {
-    if (!isServerDragEvent(e, draggingServerIdRef.current)) return;
+  const allowDrop = (e: DragEvent, highlight: string, targetParentId: string) => {
+    const folderDrag = isFolderDragEvent(e, draggingFolderIdRef.current);
+    const serverDrag = isServerDragEvent(e, draggingServerIdRef.current);
+    if (!folderDrag && !serverDrag) return;
+
+    if (folderDrag) {
+      const folderId = readFolderDragId(e.dataTransfer, draggingFolderIdRef.current);
+      if (folderId && !canMoveFolder(store.folders, folderId, normId(targetParentId))) return;
+    }
+
     e.preventDefault();
     e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
     setDropTarget(highlight);
   };
 
-  const allowServerDropPassthrough = (e: DragEvent) => {
-    if (!isServerDragEvent(e, draggingServerIdRef.current)) return;
+  const allowDropPassthrough = (e: DragEvent) => {
+    const folderDrag = isFolderDragEvent(e, draggingFolderIdRef.current);
+    const serverDrag = isServerDragEvent(e, draggingServerIdRef.current);
+    if (!folderDrag && !serverDrag) return;
     e.preventDefault();
     e.dataTransfer.dropEffect = "move";
   };
@@ -114,6 +154,7 @@ export function ServerSidebar({
   const match = (s: ServerProfile) =>
     !q || s.name.toLowerCase().includes(q) || s.host.toLowerCase().includes(q) || s.username.toLowerCase().includes(q);
 
+  const rootFolders = useMemo(() => childFolders(store.folders, ""), [store.folders]);
   const rootServers = useMemo(() => store.servers.filter((s) => !s.folderId && match(s)), [store.servers, q]);
 
   const menuItems: ContextMenuItem[] = useMemo(() => {
@@ -122,14 +163,16 @@ export function ServerSidebar({
       return [
         { label: "Conectar", onClick: () => onConnect(menu.server.id) },
         { label: "Editar sesión", onClick: () => onEditServer(menu.server) },
+        { label: "Duplicar", onClick: () => onDuplicateServer(menu.server) },
         { label: "Eliminar", onClick: () => onDeleteServer(menu.server.id), danger: true },
       ];
     }
     return [
       { label: "Nuevo servidor en carpeta", onClick: () => onAddServerInFolder(menu.folderId) },
+      { label: "Nueva subcarpeta", onClick: () => onAddSubFolder(menu.folderId) },
       { label: "Eliminar carpeta", onClick: () => onDeleteFolder(menu.folderId), danger: true },
     ];
-  }, [menu, onConnect, onEditServer, onDeleteServer, onAddServerInFolder, onDeleteFolder]);
+  }, [menu, onConnect, onEditServer, onDuplicateServer, onDeleteServer, onAddServerInFolder, onAddSubFolder, onDeleteFolder]);
 
   return (
     <aside className="sidebar moba-sidebar">
@@ -139,6 +182,97 @@ export function ServerSidebar({
         value={filter}
         onChange={(e) => setFilter(e.target.value)}
       />
+      <div className="sidebar-toolbar">
+        <span className="sidebar-toolbar-title">User sessions</span>
+        <section className="sidebar-toolbar-actions" aria-label="Acciones de sesiones">
+          <button type="button" onClick={onAddFolder} title="Nueva carpeta">
+            📁
+          </button>
+          <button type="button" onClick={onAddServer} title="Nueva sesión SSH">
+            +
+          </button>
+          <button type="button" className="panel-collapse-btn" onClick={onCollapse} title="Ocultar panel de sesiones">
+            «
+          </button>
+        </section>
+      </div>
+      <div
+        className="sidebar-list session-tree"
+        onDragOver={(e) => allowDrop(e, ROOT_DROP, "")}
+        onDrop={(e) => handleDropOnParent(e, "", ROOT_DROP)}
+      >
+        {rootFolders.map((f) => {
+          if (q && !folderVisibleInFilter(f, store.folders, store.servers, q, match)) return null;
+          return (
+            <FolderTreeNode
+              key={f.id}
+              folder={f}
+              tree={{
+                folders: store.folders,
+                servers: store.servers,
+                filterQ: q,
+                serverMatches: match,
+                dropTarget,
+                selectedId,
+                connectingId,
+                allowDrop,
+                allowDropPassthrough,
+                handleDropOnParent,
+                onSelect,
+                onConnect,
+                onServerDragStart: (id) => {
+                  draggingServerIdRef.current = id;
+                },
+                onServerDragEnd: () => {
+                  draggingServerIdRef.current = null;
+                },
+                onFolderDragStart: (id) => {
+                  draggingFolderIdRef.current = id;
+                },
+                onFolderDragEnd: () => {
+                  draggingFolderIdRef.current = null;
+                },
+                onServerContextMenu: (server, e) => {
+                  e.preventDefault();
+                  setMenu({ kind: "server", server, x: e.clientX, y: e.clientY });
+                },
+                onFolderContextMenu: (folderId, folderName, e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setMenu({ kind: "folder", folderId, folderName, x: e.clientX, y: e.clientY });
+                },
+              }}
+            />
+          );
+        })}
+        <ul
+          className={`tree-children tree-root ${dropTarget === ROOT_DROP ? "drop-target" : ""}`}
+          onDragOver={(e) => allowDrop(e, ROOT_DROP, "")}
+          onDrop={(e) => handleDropOnParent(e, "", ROOT_DROP)}
+        >
+          {rootServers.map((s) => (
+            <ServerRow
+              key={s.id}
+              server={s}
+              selected={s.id === selectedId}
+              connecting={connectingId === s.id}
+              onSelect={onSelect}
+              onConnect={onConnect}
+              onDragStart={() => {
+                draggingServerIdRef.current = s.id;
+              }}
+              onDragEnd={() => {
+                draggingServerIdRef.current = null;
+              }}
+              onAcceptDragOver={allowDropPassthrough}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ kind: "server", server: s, x: e.clientX, y: e.clientY });
+              }}
+            />
+          ))}
+        </ul>
+      </div>
       <section className="sidebar-agent" aria-label="Agente IA">
         <div className="sidebar-agent-head">
           <span className="sidebar-agent-title">Agente IA</span>
@@ -156,80 +290,6 @@ export function ServerSidebar({
           Abrir bitácora
         </button>
       </section>
-      <div className="sidebar-toolbar">
-        <span className="sidebar-toolbar-title">User sessions</span>
-        <section className="sidebar-toolbar-actions" aria-label="Acciones de sesiones">
-          <button type="button" onClick={onAddFolder} title="Nueva carpeta">
-            📁
-          </button>
-          <button type="button" onClick={onAddServer} title="Nueva sesión SSH">
-            +
-          </button>
-        </section>
-      </div>
-      <div className="sidebar-list session-tree">
-        {store.folders.map((f) => {
-          const servers = store.servers.filter((s) => s.folderId === f.id && match(s));
-          if (q && servers.length === 0) return null;
-          return (
-            <FolderBlock
-              key={f.id}
-              name={f.name}
-              servers={servers}
-              dropActive={dropTarget === f.id}
-              selectedId={selectedId}
-              connectingId={connectingId}
-              onSelect={onSelect}
-              onConnect={onConnect}
-              onDragOver={(e) => allowServerDrop(e, f.id)}
-              onDrop={(e) => handleServerDrop(e, f.id)}
-              onAcceptDragOver={allowServerDropPassthrough}
-              onServerDragStart={(id) => {
-                draggingServerIdRef.current = id;
-              }}
-              onServerDragEnd={() => {
-                draggingServerIdRef.current = null;
-              }}
-              onServerContextMenu={(server, e) => {
-                e.preventDefault();
-                setMenu({ kind: "server", server, x: e.clientX, y: e.clientY });
-              }}
-              onFolderContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                setMenu({ kind: "folder", folderId: f.id, folderName: f.name, x: e.clientX, y: e.clientY });
-              }}
-            />
-          );
-        })}
-        <ul
-          className={`tree-children tree-root ${dropTarget === ROOT_DROP ? "drop-target" : ""}`}
-          onDragOver={(e) => allowServerDrop(e, ROOT_DROP)}
-          onDrop={(e) => handleServerDrop(e, "")}
-        >
-          {rootServers.map((s) => (
-            <ServerRow
-              key={s.id}
-              server={s}
-              selected={s.id === selectedId}
-              connecting={connectingId === s.id}
-              onSelect={onSelect}
-              onConnect={onConnect}
-              onDragStart={() => {
-                draggingServerIdRef.current = s.id;
-              }}
-              onDragEnd={() => {
-                draggingServerIdRef.current = null;
-              }}
-              onAcceptDragOver={allowServerDropPassthrough}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                setMenu({ kind: "server", server: s, x: e.clientX, y: e.clientY });
-              }}
-            />
-          ))}
-        </ul>
-      </div>
       {dataDir && (
         <div className="sidebar-foot" title={dataDir}>
           <code>data/</code> portable
@@ -240,50 +300,94 @@ export function ServerSidebar({
   );
 }
 
-function FolderBlock({
-  name,
-  servers,
-  dropActive,
-  selectedId,
-  connectingId,
-  onSelect,
-  onConnect,
-  onDragOver,
-  onDrop,
-  onAcceptDragOver,
-  onServerDragStart,
-  onServerDragEnd,
-  onServerContextMenu,
-  onFolderContextMenu,
-}: {
-  name: string;
+type FolderTreeCtx = {
+  folders: Folder[];
   servers: ServerProfile[];
-  dropActive: boolean;
+  filterQ: string;
+  serverMatches: (s: ServerProfile) => boolean;
+  dropTarget: string | null;
   selectedId: string | null;
   connectingId: string | null;
+  allowDrop: (e: DragEvent, highlight: string, targetParentId: string) => void;
+  allowDropPassthrough: (e: DragEvent) => void;
+  handleDropOnParent: (e: DragEvent, targetParentId: string, highlightKey: string) => void;
   onSelect: (id: string) => void;
   onConnect: (id: string) => void;
-  onDragOver: (e: DragEvent) => void;
-  onDrop: (e: DragEvent) => void;
-  onAcceptDragOver: (e: DragEvent) => void;
   onServerDragStart: (id: string) => void;
   onServerDragEnd: () => void;
+  onFolderDragStart: (id: string) => void;
+  onFolderDragEnd: () => void;
   onServerContextMenu: (s: ServerProfile, e: MouseEvent) => void;
-  onFolderContextMenu: (e: MouseEvent) => void;
-}) {
+  onFolderContextMenu: (folderId: string, folderName: string, e: MouseEvent) => void;
+};
+
+function FolderTreeNode({ folder, tree }: { folder: Folder; tree: FolderTreeCtx }) {
+  const {
+    folders,
+    servers,
+    filterQ,
+    serverMatches,
+    dropTarget,
+    selectedId,
+    connectingId,
+    allowDrop,
+    allowDropPassthrough,
+    handleDropOnParent,
+    onSelect,
+    onConnect,
+    onServerDragStart,
+    onServerDragEnd,
+    onFolderDragStart,
+    onFolderDragEnd,
+    onServerContextMenu,
+    onFolderContextMenu,
+  } = tree;
+
+  const dropActive = dropTarget === folder.id;
+  const onDragOver = (e: DragEvent) => allowDrop(e, folder.id, folder.id);
+  const onDrop = (e: DragEvent) => handleDropOnParent(e, folder.id, folder.id);
+
+  const [open, setOpen] = useState(true);
+  const folderServers = servers.filter((s) => normId(s.folderId) === folder.id && serverMatches(s));
+  const nested = childFolders(folders, folder.id).filter(
+    (c) => !filterQ || folderVisibleInFilter(c, folders, servers, filterQ, serverMatches),
+  );
+  const serverCount = serverCountInFolderTree(folders, servers, folder.id);
+
   return (
     <details
       className={`folder-block ${dropActive ? "drop-target" : ""}`}
-      open
+      open={open}
+      onToggle={(e) => setOpen(e.currentTarget.open)}
       onDragOver={onDragOver}
       onDrop={onDrop}
     >
-      <summary onContextMenu={onFolderContextMenu} onDragOver={onDragOver} onDrop={onDrop}>
+      <summary
+        draggable
+        onDragStart={(e) => {
+          onFolderDragStart(folder.id);
+          e.dataTransfer.setData(FOLDER_DRAG_MIME, folder.id);
+          e.dataTransfer.effectAllowed = "move";
+          e.stopPropagation();
+        }}
+        onDragEnd={() => onFolderDragEnd()}
+        onContextMenu={(e) => onFolderContextMenu(folder.id, folder.name, e)}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+      >
         <span className="tree-folder-icon">📂</span>
-        {name}
+        <span className="folder-summary-label">
+          {folder.name}
+          {!open ? <span className="folder-server-count"> ({serverCount})</span> : null}
+        </span>
       </summary>
-      <ul className="tree-children" onDragOver={onAcceptDragOver} onDrop={onDrop}>
-        {servers.map((s) => (
+      <ul className="tree-children" onDragOver={allowDropPassthrough} onDrop={onDrop}>
+        {nested.map((child) => (
+          <li key={child.id} className="tree-nested-folder">
+            <FolderTreeNode folder={child} tree={tree} />
+          </li>
+        ))}
+        {folderServers.map((s) => (
           <ServerRow
             key={s.id}
             server={s}
@@ -293,7 +397,7 @@ function FolderBlock({
             onConnect={onConnect}
             onDragStart={() => onServerDragStart(s.id)}
             onDragEnd={onServerDragEnd}
-            onAcceptDragOver={onAcceptDragOver}
+            onAcceptDragOver={allowDropPassthrough}
             onContextMenu={(e) => onServerContextMenu(s, e)}
           />
         ))}

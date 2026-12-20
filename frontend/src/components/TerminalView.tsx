@@ -19,21 +19,72 @@ function fromB64(b64: string) {
   return out;
 }
 
+const SESSION_STOPPED_BANNER = [
+  "",
+  "Session stopped",
+  "    - Press <Return> to exit tab",
+  "    - Press R to restart session",
+  "    - Press S to save terminal output to file",
+  "",
+].join("\r\n");
+
+function terminalBufferText(term: Terminal): string {
+  const buf = term.buffer.active;
+  const lines: string[] = [];
+  for (let i = 0; i < buf.length; i++) {
+    const line = buf.getLine(i);
+    if (line) lines.push(line.translateToString(true));
+  }
+  return lines.join("\n");
+}
+
+function writeSessionStoppedBanner(term: Terminal) {
+  term.writeln(`\r\n\x1b[90m${SESSION_STOPPED_BANNER}\x1b[0m`);
+}
+
 export function TerminalView({
   sessionId,
+  sessionStopped = false,
   onData,
   onResize,
+  onSessionStopped,
+  onExitTab,
+  onRestartSession,
+  onSaveOutput,
 }: {
   sessionId: string;
+  sessionStopped?: boolean;
   onData: (b64: string) => void;
   onResize: (cols: number, rows: number) => void;
+  onSessionStopped?: () => void;
+  onExitTab?: () => void;
+  onRestartSession?: () => void;
+  onSaveOutput?: (text: string) => void;
 }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const stoppedRef = useRef(sessionStopped);
+  const bannerShownRef = useRef(false);
   const onDataRef = useRef(onData);
   const onResizeRef = useRef(onResize);
+  const onSessionStoppedRef = useRef(onSessionStopped);
+  const onExitTabRef = useRef(onExitTab);
+  const onRestartSessionRef = useRef(onRestartSession);
+  const onSaveOutputRef = useRef(onSaveOutput);
   onDataRef.current = onData;
   onResizeRef.current = onResize;
+  onSessionStoppedRef.current = onSessionStopped;
+  onExitTabRef.current = onExitTab;
+  onRestartSessionRef.current = onRestartSession;
+  onSaveOutputRef.current = onSaveOutput;
+  stoppedRef.current = sessionStopped;
+
+  useEffect(() => {
+    if (!sessionStopped || !termRef.current || bannerShownRef.current) return;
+    stoppedRef.current = true;
+    bannerShownRef.current = true;
+    writeSessionStoppedBanner(termRef.current);
+  }, [sessionStopped]);
 
   useEffect(() => {
     if (!containerRef.current) return;
@@ -50,7 +101,30 @@ export function TerminalView({
     term.open(containerRef.current);
     fit.fit();
     termRef.current = term;
+    stoppedRef.current = sessionStopped;
+    bannerShownRef.current = sessionStopped;
+    if (sessionStopped) {
+      writeSessionStoppedBanner(term);
+    }
     onResizeRef.current(term.cols, term.rows);
+
+    term.attachCustomKeyEventHandler((event) => {
+      if (!stoppedRef.current) return true;
+      if (event.type !== "keydown") return false;
+      if (event.key === "Enter") {
+        onExitTabRef.current?.();
+        return false;
+      }
+      if (event.key === "r" || event.key === "R") {
+        onRestartSessionRef.current?.();
+        return false;
+      }
+      if (event.key === "s" || event.key === "S") {
+        onSaveOutputRef.current?.(terminalBufferText(term));
+        return false;
+      }
+      return false;
+    });
 
     const unsubOut = EventsOn("terminal-output", (payload: { sessionId: string; data: string }) => {
       if (payload.sessionId !== sessionId) return;
@@ -58,10 +132,25 @@ export function TerminalView({
     });
     const unsubClosed = EventsOn("terminal-closed", (payload: { sessionId: string; reason: string }) => {
       if (payload.sessionId !== sessionId) return;
-      term.writeln(`\r\n\x1b[33m[sesión cerrada]\x1b[0m ${payload.reason ?? ""}`);
+      if (stoppedRef.current) return;
+      stoppedRef.current = true;
+      bannerShownRef.current = true;
+      writeSessionStoppedBanner(term);
+      onSessionStoppedRef.current?.();
     });
+    const unsubTunnel = EventsOn(
+      "tunnel-started",
+      (payload: { sessionId: string; localPort: number; remoteHost: string; remotePort: number; bindAll?: boolean }) => {
+        if (payload.sessionId !== sessionId) return;
+        const bind = payload.bindAll ? "0.0.0.0" : "127.0.0.1";
+        term.writeln(
+          `\r\n\x1b[90m[MobagPDM] Túnel local ${bind}:${payload.localPort} → ${payload.remoteHost}:${payload.remotePort}\x1b[0m`,
+        );
+      },
+    );
 
     const onKey = term.onData((data) => {
+      if (stoppedRef.current) return;
       const bytes = new TextEncoder().encode(data);
       onDataRef.current(toB64(bytes));
     });
@@ -77,6 +166,7 @@ export function TerminalView({
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (stoppedRef.current) return;
       const selected = term.getSelection();
       if (selected) {
         term.paste(selected);
@@ -99,7 +189,9 @@ export function TerminalView({
       ro.disconnect();
       unsubOut();
       unsubClosed();
+      unsubTunnel();
       term.dispose();
+      termRef.current = null;
     };
   }, [sessionId]);
 
