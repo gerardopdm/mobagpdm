@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "mobagpdm": {
+      "command": "C:\\Users\\gerardo\\Documents\\cursor\\mobagpdm\\build\\bin\\mobagpdm-mcp.exe",
+      "args": []
+    }
+  }
+}

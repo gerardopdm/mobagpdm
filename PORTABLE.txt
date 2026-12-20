@@ -1,0 +1,13 @@
+MobagPDM — modo portable
+========================
+
+Copia MobagPDM.exe a cualquier carpeta o USB. No requiere instalación.
+
+Al ejecutarlo se crea la carpeta `data` junto al .exe:
+  - data/servers.json   → lista de servidores y carpetas
+  - data/known_hosts    → huellas SSH aceptadas
+  - data/bitacora/      → bitácora JSON del agente (MCP/CLI), un .jsonl por día
+
+Para mover tu configuración a otro PC, copia el .exe y la carpeta `data` completa.
+
+Requisito: WebView2 Runtime (incluido en Windows 11; en Windows 10 suele estar instalado).
