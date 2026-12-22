@@ -13,16 +13,26 @@ const SourceAPI = "api"
 const SourceMCP = "mcp"
 const SourceCLI = "cli"
 
+type sessionAPI interface {
+	Connect(profile config.ServerProfile) (string, error)
+	Disconnect(sessionID string)
+	Get(sessionID string) (*sshclient.Session, error)
+	ListDir(sessionID, path string) ([]sshclient.FileEntry, error)
+	ReadFile(sessionID, path string) (sshclient.RemoteFile, error)
+	WriteFile(sessionID, path, content string, modTime int64) error
+	ServerID(sessionID string) (string, error)
+}
+
 type Bridge struct {
 	store    *config.Store
-	sessions *sshclient.Manager
+	sessions sessionAPI
 	known    *sshclient.KnownHosts
 	log      *ActivityLog
 	term     *AgentTerminal
 	bitacora *Bitacora
 }
 
-func NewBridge(store *config.Store, sessions *sshclient.Manager, known *sshclient.KnownHosts, log *ActivityLog, term *AgentTerminal, bitacora *Bitacora) *Bridge {
+func NewBridge(store *config.Store, sessions sessionAPI, known *sshclient.KnownHosts, log *ActivityLog, term *AgentTerminal, bitacora *Bitacora) *Bridge {
 	return &Bridge{store: store, sessions: sessions, known: known, log: log, term: term, bitacora: bitacora}
 }
 
@@ -53,6 +63,7 @@ func (b *Bridge) ListServers() []config.ServerProfile {
 func sanitizeServer(s config.ServerProfile) config.ServerProfile {
 	s.Password = ""
 	s.Passphrase = ""
+	s.DeviceSecret = ""
 	return s
 }
 
@@ -80,6 +91,18 @@ func (b *Bridge) Connect(source, serverID string) (sessionID string, needsTrust 
 	actID := b.log.Start(source, "connect", serverID, b.serverLabel(profile), "abrir sesión SSH", "")
 	b.termNote(source, fmt.Sprintf("conectando a %s…", b.serverLabel(profile)))
 	sessionID, err = b.sessions.Connect(profile)
+	if profile.IsMQTT() {
+		if err != nil {
+			b.log.Finish(actID, "error", err.Error())
+			b.termNote(source, "error MQTT: "+err.Error())
+			b.auditErr(source, "connect", serverID, b.serverLabel(profile), profile.DeviceID, profile.Username, "", actID, "abrir sesión MQTT", err.Error())
+			return "", false, nil, err
+		}
+		b.log.Finish(actID, "ok", "sessionId="+sessionID)
+		b.termNote(source, fmt.Sprintf("conectado (MQTT) a %s (sesión %s)", b.serverLabel(profile), sessionID))
+		b.auditOK(source, "connect", serverID, b.serverLabel(profile), profile.DeviceID, profile.Username, sessionID, actID, "abrir sesión MQTT", "sessionId="+sessionID)
+		return sessionID, false, nil, nil
+	}
 	if err != nil {
 		b.log.Finish(actID, "error", err.Error())
 		b.termNote(source, "error al conectar: "+err.Error())
@@ -193,64 +216,76 @@ func (b *Bridge) Exec(source, serverID, sessionID, command string, timeoutSec in
 }
 
 func (b *Bridge) SftpList(source, sessionID, path string) ([]sshclient.FileEntry, error) {
-	sess, err := b.sessions.Get(sessionID)
+	serverID, profile, err := b.profileForSession(sessionID)
 	if err != nil {
 		return nil, err
 	}
-	actID := b.log.Start(source, "sftp_list", sess.ServerID, b.serverLabel(sess.Profile), path, sessionID)
-	list, err := sess.ListDir(path)
+	actID := b.log.Start(source, "sftp_list", serverID, b.serverLabel(profile), path, sessionID)
+	list, err := b.sessions.ListDir(sessionID, path)
 	if err != nil {
 		b.log.Finish(actID, "error", err.Error())
-		b.auditErr(source, "sftp_list", sess.ServerID, b.serverLabel(sess.Profile), sess.Profile.Host, sess.Profile.Username, sessionID, actID, path, err.Error())
+		b.auditErr(source, "sftp_list", serverID, b.serverLabel(profile), profile.Host, profile.Username, sessionID, actID, path, err.Error())
 		return nil, err
 	}
 	b.log.Finish(actID, "ok", fmt.Sprintf("%d entradas", len(list)))
 	b.termNote(source, fmt.Sprintf("sftp list %s → %d entradas", path, len(list)))
-	b.auditOK(source, "sftp_list", sess.ServerID, b.serverLabel(sess.Profile), sess.Profile.Host, sess.Profile.Username, sessionID, actID, path, fmt.Sprintf("%d entradas", len(list)))
+	b.auditOK(source, "sftp_list", serverID, b.serverLabel(profile), profile.Host, profile.Username, sessionID, actID, path, fmt.Sprintf("%d entradas", len(list)))
 	return list, nil
 }
 
+func (b *Bridge) profileForSession(sessionID string) (serverID string, profile config.ServerProfile, err error) {
+	serverID, err = b.sessions.ServerID(sessionID)
+	if err != nil {
+		return "", config.ServerProfile{}, err
+	}
+	profile, ok := b.profileByID(serverID)
+	if !ok {
+		return "", config.ServerProfile{}, errors.New("perfil de servidor no encontrado")
+	}
+	return serverID, profile, nil
+}
+
 func (b *Bridge) ReadRemote(source, sessionID, path string) (sshclient.RemoteFile, error) {
-	sess, err := b.sessions.Get(sessionID)
+	serverID, profile, err := b.profileForSession(sessionID)
 	if err != nil {
 		return sshclient.RemoteFile{}, err
 	}
-	actID := b.log.Start(source, "read_file", sess.ServerID, b.serverLabel(sess.Profile), path, sessionID)
-	f, err := sess.ReadFile(path)
+	actID := b.log.Start(source, "read_file", serverID, b.serverLabel(profile), path, sessionID)
+	f, err := b.sessions.ReadFile(sessionID, path)
 	if err != nil {
 		b.log.Finish(actID, "error", err.Error())
-		b.auditErr(source, "read_file", sess.ServerID, b.serverLabel(sess.Profile), sess.Profile.Host, sess.Profile.Username, sessionID, actID, path, err.Error())
+		b.auditErr(source, "read_file", serverID, b.serverLabel(profile), profile.Host, profile.Username, sessionID, actID, path, err.Error())
 		return sshclient.RemoteFile{}, err
 	}
 	b.log.Finish(actID, "ok", fmt.Sprintf("%d bytes", f.Size))
 	b.termNote(source, fmt.Sprintf("leído %s (%d bytes)", path, f.Size))
 	b.audit(BitacoraEntry{
 		Source: source, Action: "read_file", Status: "ok",
-		ServerID: sess.ServerID, ServerName: b.serverLabel(sess.Profile),
-		Host: sess.Profile.Host, User: sess.Profile.Username,
+		ServerID: serverID, ServerName: b.serverLabel(profile),
+		Host: profile.Host, User: profile.Username,
 		SessionID: sessionID, ActivityID: actID, Detail: path, Bytes: f.Size,
 	})
 	return f, nil
 }
 
 func (b *Bridge) WriteRemote(source, sessionID, path, content string, modTime int64) error {
-	sess, err := b.sessions.Get(sessionID)
+	serverID, profile, err := b.profileForSession(sessionID)
 	if err != nil {
 		return err
 	}
-	actID := b.log.Start(source, "write_file", sess.ServerID, b.serverLabel(sess.Profile), path, sessionID)
-	err = sess.WriteFile(path, content, modTime)
+	actID := b.log.Start(source, "write_file", serverID, b.serverLabel(profile), path, sessionID)
+	err = b.sessions.WriteFile(sessionID, path, content, modTime)
 	if err != nil {
 		b.log.Finish(actID, "error", err.Error())
-		b.auditErr(source, "write_file", sess.ServerID, b.serverLabel(sess.Profile), sess.Profile.Host, sess.Profile.Username, sessionID, actID, path, err.Error())
+		b.auditErr(source, "write_file", serverID, b.serverLabel(profile), profile.Host, profile.Username, sessionID, actID, path, err.Error())
 		return err
 	}
 	b.log.Finish(actID, "ok", "")
 	b.termNote(source, "escrito "+path)
 	b.audit(BitacoraEntry{
 		Source: source, Action: "write_file", Status: "ok",
-		ServerID: sess.ServerID, ServerName: b.serverLabel(sess.Profile),
-		Host: sess.Profile.Host, User: sess.Profile.Username,
+		ServerID: serverID, ServerName: b.serverLabel(profile),
+		Host: profile.Host, User: profile.Username,
 		SessionID: sessionID, ActivityID: actID, Detail: path, Bytes: int64(len(content)),
 	})
 	return nil

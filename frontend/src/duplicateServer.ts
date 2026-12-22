@@ -19,6 +19,6 @@ export function serverProfileDuplicate(source: ServerProfile, existingNames: str
     id: "",
     name: duplicateServerName(source.name, existingNames),
     folderId: source.folderId ?? "",
-    port: source.port || 22,
+    port: source.kind === "mqtt" ? source.port || 0 : source.port || 22,
   };
 }

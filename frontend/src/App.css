@@ -301,6 +301,16 @@ body.panel-resizing * {
   color: #7ec8ff;
 }
 
+.session-item.connected .session-icon {
+  color: #3fb950;
+  font-size: 10px;
+  line-height: 1;
+}
+
+.session-item.connected:not(.selected) {
+  box-shadow: inset 3px 0 0 #238636;
+}
+
 .session-icon {
   font-size: 12px;
   opacity: 0.9;
@@ -310,6 +320,18 @@ body.panel-resizing * {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.sidebar-security {
+  flex-shrink: 0;
+  padding: 4px 8px 0;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+  margin-top: 4px;
+}
+
+.sidebar-security .sidebar-agent-link {
+  width: 100%;
+  text-align: left;
 }
 
 .sidebar-foot {
@@ -449,9 +471,41 @@ body.panel-resizing * {
   display: none;
 }
 
+.xterm-host-shell {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+}
+
 .xterm-host {
   height: 100%;
   padding: 4px;
+}
+
+.xterm-selection-copy {
+  position: absolute;
+  z-index: 20;
+  margin: 0;
+  padding: 4px 10px;
+  font-size: 12px;
+  line-height: 1.2;
+  font-family: inherit;
+  color: #e8e8e8;
+  background: #2d2d30;
+  border: 1px solid #5c8fd6;
+  border-radius: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  cursor: pointer;
+}
+
+.xterm-selection-copy:hover {
+  background: #3a3d41;
+  border-color: #7eb0e8;
+}
+
+.xterm-selection-copy:active {
+  background: #252526;
 }
 
 .file-panel {
@@ -826,6 +880,21 @@ body.panel-resizing * {
   margin: 0;
 }
 
+.checkbox-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 13px;
+  line-height: 1.35;
+  cursor: pointer;
+  margin: 8px 0;
+}
+
+.checkbox-row input {
+  margin-top: 2px;
+  flex-shrink: 0;
+}
+
 .modal label {
   display: flex;
   flex-direction: column;
@@ -1032,7 +1101,70 @@ button.danger {
   padding: 4px 10px;
 }
 
-.agent-terminal-host .xterm-host {
+/* —— Brokers MQTT —— */
+.mqtt-brokers-panel {
+  padding: 8px 10px 4px;
+  border-bottom: 1px solid #21262d;
+}
+
+.mqtt-brokers-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.mqtt-broker-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.mqtt-broker-item {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.mqtt-broker-name {
+  flex: 1;
+  text-align: left;
+  background: #161b22;
+  border: 1px solid #30363d;
+  border-radius: 6px;
+  color: #e6edf3;
+  padding: 6px 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mqtt-broker-host {
+  font-size: 11px;
+}
+
+.mqtt-badge,
+.mqtt-tag {
+  display: inline-block;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: #1f3d5c;
+  color: #79c0ff;
+  margin-right: 6px;
+}
+
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 8px 0;
+}
+
+.agent-terminal-host .xterm-host-shell {
   flex: 1;
   min-height: 0;
 }
@@ -1300,4 +1432,74 @@ button.danger {
   max-height: 80px;
   overflow: auto;
   white-space: pre-wrap;
+}
+
+.vault-locked-shell {
+  min-height: 100vh;
+  background: #1e1e1e;
+}
+
+.vault-modal h2 {
+  margin-top: 0;
+}
+
+.connecting-modal {
+  text-align: center;
+  min-width: 280px;
+}
+
+.connecting-spinner {
+  width: 36px;
+  height: 36px;
+  margin: 0 auto 12px;
+  border: 3px solid rgba(255, 255, 255, 0.12);
+  border-top-color: #58a6ff;
+  border-radius: 50%;
+  animation: mobag-spin 0.85s linear infinite;
+}
+
+@keyframes mobag-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.connecting-server-name {
+  font-weight: 600;
+  font-size: 15px;
+  margin: 0 0 4px;
+}
+
+.connecting-host,
+.connecting-hint {
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
+.connecting-modal .muted {
+  color: #8b949e;
+}
+
+.modal-backdrop:has(.connecting-modal) {
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.connect-error-modal {
+  text-align: center;
+  min-width: 300px;
+  max-width: 420px;
+}
+
+.connect-error-message {
+  margin: 12px 0 16px;
+  padding: 10px 12px;
+  text-align: left;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #ffa198;
+  background: rgba(248, 81, 73, 0.12);
+  border: 1px solid rgba(248, 81, 73, 0.35);
+  border-radius: 6px;
+  white-space: pre-wrap;
+  word-break: break-word;
 }

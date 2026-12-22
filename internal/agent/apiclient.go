@@ -112,6 +112,14 @@ func (c *APIClient) Disconnect(sessionID string) error {
 	return c.req(http.MethodPost, "/v1/sessions/disconnect", map[string]string{"sessionId": sessionID}, nil)
 }
 
+func (c *APIClient) MqttDiag(serverID string, watchSec int) (map[string]interface{}, error) {
+	var out map[string]interface{}
+	err := c.req(http.MethodPost, "/v1/mqtt/diag", map[string]interface{}{
+		"serverId": serverID, "watchSec": watchSec,
+	}, &out)
+	return out, err
+}
+
 func (c *APIClient) WriteFile(sessionID, path, content string, modTime int64) error {
 	return c.req(http.MethodPost, "/v1/files/write", map[string]interface{}{
 		"sessionId": sessionID, "path": path, "content": content, "modTime": modTime,

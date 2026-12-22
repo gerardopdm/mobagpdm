@@ -5,9 +5,13 @@ import {agent} from '../models';
 import {config} from '../models';
 import {sshclient} from '../models';
 
+export function ChangeVaultPassphrase(arg1:string,arg2:string):Promise<void>;
+
 export function Connect(arg1:string,arg2:string):Promise<main.ConnectResult>;
 
 export function DeleteFolder(arg1:string):Promise<void>;
+
+export function DeleteMqttBroker(arg1:string):Promise<void>;
 
 export function DeleteServer(arg1:string):Promise<void>;
 
@@ -31,11 +35,15 @@ export function GetAgentTerminalReplay():Promise<Array<agent.AgentTerminalEvent>
 
 export function GetConfig():Promise<config.StoreData>;
 
+export function GetConnectedServerIDs():Promise<Array<string>>;
+
 export function GetDataDir():Promise<string>;
 
 export function GetExternalDropDirectory():Promise<string>;
 
 export function GetServerCommandHistory(arg1:string):Promise<Array<config.CommandHistoryEntry>>;
+
+export function GetVaultStatus():Promise<config.VaultStatus>;
 
 export function ListAgentBitacoraDays():Promise<Array<string>>;
 
@@ -55,9 +63,13 @@ export function ReadRemoteFile(arg1:string,arg2:string):Promise<sshclient.Remote
 
 export function SaveFolder(arg1:config.Folder):Promise<void>;
 
+export function SaveMqttBroker(arg1:config.MqttBroker):Promise<void>;
+
 export function SaveServer(arg1:config.ServerProfile):Promise<void>;
 
 export function SaveTerminalOutput(arg1:string,arg2:string):Promise<string>;
+
+export function SetupVault(arg1:string):Promise<void>;
 
 export function SftpDownload(arg1:string,arg2:string,arg3:string):Promise<void>;
 
@@ -73,6 +85,10 @@ export function TerminalInput(arg1:string,arg2:string):Promise<void>;
 
 export function TerminalResize(arg1:string,arg2:number,arg3:number):Promise<void>;
 
+export function TestMqttBroker(arg1:string,arg2:string,arg3:string):Promise<void>;
+
 export function TrustHostKey(arg1:string):Promise<void>;
+
+export function UnlockVault(arg1:string):Promise<void>;
 
 export function WriteRemoteFile(arg1:string,arg2:string,arg3:string,arg4:number):Promise<void>;

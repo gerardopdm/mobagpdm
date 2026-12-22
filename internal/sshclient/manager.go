@@ -62,6 +62,26 @@ func (m *Manager) Disconnect(sessionID string) {
 	}
 }
 
+// ConnectedServerIDs devuelve los id de perfil con al menos una sesión SSH activa.
+func (m *Manager) ConnectedServerIDs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := map[string]struct{}{}
+	for _, sess := range m.sessions {
+		if sess == nil || sess.closed {
+			continue
+		}
+		if sess.ServerID != "" {
+			seen[sess.ServerID] = struct{}{}
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for id := range seen {
+		out = append(out, id)
+	}
+	return out
+}
+
 func (m *Manager) DisconnectAll() {
 	m.mu.Lock()
 	list := make([]*Session, 0, len(m.sessions))

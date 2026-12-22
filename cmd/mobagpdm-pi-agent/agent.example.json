@@ -1,0 +1,12 @@
+{
+  "deviceSecret": "cambia-este-secreto-compartido-con-la-app",
+  "deviceId": "",
+  "broker": {
+    "host": "mqtt.ejemplo.com",
+    "port": 8883,
+    "tls": true,
+    "username": "agente-pi",
+    "password": "",
+    "topicPrefix": "mobagpdm/v1"
+  }
+}

@@ -3,6 +3,11 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
 import { GetAgentTerminalReplay } from "../../wailsjs/go/main/App";
+import {
+  XtermSelectionCopyButton,
+  bindXtermSelectionCopy,
+  useXtermSelectionCopy,
+} from "../xterm/selectionCopy";
 import "@xterm/xterm/css/xterm.css";
 
 export type AgentTerminalEvent = {
@@ -81,8 +86,11 @@ async function renderEvent(term: Terminal, ev: AgentTerminalEvent, animate: bool
 }
 
 export function AgentTerminalView({ onExecStart }: { onExecStart?: () => void }) {
+  const shellRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const { anchor: copyAnchor, text: copyText, onAnchor: onCopyAnchor, clear: clearCopyUi } =
+    useXtermSelectionCopy();
   const queueRef = useRef(Promise.resolve());
   const onExecStartRef = useRef(onExecStart);
   onExecStartRef.current = onExecStart;
@@ -133,18 +141,31 @@ export function AgentTerminalView({ onExecStart }: { onExecStart?: () => void })
     const ro = new ResizeObserver(() => fit.fit());
     ro.observe(containerRef.current);
 
+    const shell = shellRef.current;
+    const unbindCopy = shell ? bindXtermSelectionCopy(shell, term, onCopyAnchor) : () => undefined;
+
     return () => {
+      unbindCopy();
+      clearCopyUi();
       ro.disconnect();
       unsub();
       term.dispose();
       termRef.current = null;
     };
-  }, []);
+  }, [onCopyAnchor, clearCopyUi]);
 
   return (
     <div className="agent-terminal-host">
       <div className="agent-terminal-badge">Solo lectura — supervisión del agente</div>
-      <div className="xterm-host" ref={containerRef} />
+      <div className="xterm-host-shell" ref={shellRef}>
+        <div className="xterm-host" ref={containerRef} />
+        <XtermSelectionCopyButton
+          anchor={copyAnchor}
+          text={copyText}
+          term={termRef.current}
+          onCopied={clearCopyUi}
+        />
+      </div>
     </div>
   );
 }

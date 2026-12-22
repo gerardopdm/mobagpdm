@@ -117,10 +117,45 @@ export namespace config {
 	        this.bindAll = source["bindAll"];
 	    }
 	}
+	export class MqttBroker {
+	    id: string;
+	    name: string;
+	    host: string;
+	    port: number;
+	    tls: boolean;
+	    username?: string;
+	    password?: string;
+	    caCertPath?: string;
+	    clientCertPath?: string;
+	    clientKeyPath?: string;
+	    clientId?: string;
+	    topicPrefix?: string;
+	
+	    static createFrom(source: any = {}) {
+	        return new MqttBroker(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.id = source["id"];
+	        this.name = source["name"];
+	        this.host = source["host"];
+	        this.port = source["port"];
+	        this.tls = source["tls"];
+	        this.username = source["username"];
+	        this.password = source["password"];
+	        this.caCertPath = source["caCertPath"];
+	        this.clientCertPath = source["clientCertPath"];
+	        this.clientKeyPath = source["clientKeyPath"];
+	        this.clientId = source["clientId"];
+	        this.topicPrefix = source["topicPrefix"];
+	    }
+	}
 	export class ServerProfile {
 	    id: string;
 	    name: string;
 	    folderId: string;
+	    kind?: string;
 	    host: string;
 	    port: number;
 	    username: string;
@@ -128,8 +163,12 @@ export namespace config {
 	    password?: string;
 	    privateKeyPath?: string;
 	    passphrase?: string;
+	    storeKeyPassphrase?: boolean;
 	    certPath?: string;
 	    tunnels?: LocalTunnel[];
+	    mqttBrokerId?: string;
+	    deviceId?: string;
+	    deviceSecret?: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new ServerProfile(source);
@@ -140,6 +179,7 @@ export namespace config {
 	        this.id = source["id"];
 	        this.name = source["name"];
 	        this.folderId = source["folderId"];
+	        this.kind = source["kind"];
 	        this.host = source["host"];
 	        this.port = source["port"];
 	        this.username = source["username"];
@@ -147,8 +187,12 @@ export namespace config {
 	        this.password = source["password"];
 	        this.privateKeyPath = source["privateKeyPath"];
 	        this.passphrase = source["passphrase"];
+	        this.storeKeyPassphrase = source["storeKeyPassphrase"];
 	        this.certPath = source["certPath"];
 	        this.tunnels = this.convertValues(source["tunnels"], LocalTunnel);
+	        this.mqttBrokerId = source["mqttBrokerId"];
+	        this.deviceId = source["deviceId"];
+	        this.deviceSecret = source["deviceSecret"];
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -172,6 +216,7 @@ export namespace config {
 	export class StoreData {
 	    folders: Folder[];
 	    servers: ServerProfile[];
+	    mqttBrokers?: MqttBroker[];
 	
 	    static createFrom(source: any = {}) {
 	        return new StoreData(source);
@@ -181,6 +226,7 @@ export namespace config {
 	        if ('string' === typeof source) source = JSON.parse(source);
 	        this.folders = this.convertValues(source["folders"], Folder);
 	        this.servers = this.convertValues(source["servers"], ServerProfile);
+	        this.mqttBrokers = this.convertValues(source["mqttBrokers"], MqttBroker);
 	    }
 	
 		convertValues(a: any, classs: any, asMap: boolean = false): any {
@@ -200,6 +246,20 @@ export namespace config {
 		    }
 		    return a;
 		}
+	}
+	export class VaultStatus {
+	    needsSetup: boolean;
+	    locked: boolean;
+	
+	    static createFrom(source: any = {}) {
+	        return new VaultStatus(source);
+	    }
+	
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.needsSetup = source["needsSetup"];
+	        this.locked = source["locked"];
+	    }
 	}
 
 }

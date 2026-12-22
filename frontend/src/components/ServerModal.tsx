@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { PickCertFile, PickPrivateKeyFile } from "../../wailsjs/go/main/App";
 import { folderOptionsTree } from "../folderUtils";
-import type { Folder, LocalTunnel, ServerProfile } from "../types";
+import type { Folder, LocalTunnel, MqttBroker, ServerKind, ServerProfile } from "../types";
+import { isMqttServer } from "../types";
 import { ModalBackdrop } from "./ModalBackdrop";
 
 const AWS_USERS = [
@@ -13,14 +14,29 @@ const AWS_USERS = [
   { label: "Bitnami", user: "bitnami" },
 ] as const;
 
-const empty: ServerProfile = {
+const emptySsh: ServerProfile = {
   id: "",
   name: "",
   folderId: "",
+  kind: "ssh",
   host: "",
   port: 22,
   username: "ec2-user",
   authType: "privateKey",
+};
+
+const emptyMqtt: ServerProfile = {
+  id: "",
+  name: "",
+  folderId: "",
+  kind: "mqtt",
+  host: "",
+  port: 0,
+  username: "pi",
+  authType: "password",
+  mqttBrokerId: "",
+  deviceId: "",
+  deviceSecret: "",
 };
 
 function keyHint(path?: string) {
@@ -34,19 +50,29 @@ function keyHint(path?: string) {
 export function ServerModal({
   initial,
   folders,
+  mqttBrokers,
   onClose,
   onSave,
 }: {
   initial: ServerProfile | null;
   folders: Folder[];
+  mqttBrokers: MqttBroker[];
   onClose: () => void;
   onSave: (s: ServerProfile) => void | Promise<void>;
 }) {
-  const [form, setForm] = useState<ServerProfile>(() =>
-    initial
-      ? { ...initial, port: initial.port || 22, tunnels: initial.tunnels ? [...initial.tunnels] : [] }
-      : { ...empty, tunnels: [] },
-  );
+  const [form, setForm] = useState<ServerProfile>(() => {
+    if (!initial) return { ...emptySsh, tunnels: [] };
+    const storeKeyPassphrase =
+      !!initial.storeKeyPassphrase || initial.authType === "privateKeyWithPass" || !!initial.passphrase;
+    return {
+      ...initial,
+      kind: initial.kind ?? (isMqttServer(initial) ? "mqtt" : "ssh"),
+      port: initial.port || (initial.kind === "mqtt" ? 0 : 22),
+      tunnels: initial.tunnels ? [...initial.tunnels] : [],
+      storeKeyPassphrase,
+    };
+  });
+  const isMqtt = form.kind === "mqtt";
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -75,30 +101,60 @@ export function ServerModal({
 
   const submit = () => {
     if (saving) return;
-    if (!form.name.trim() || !form.host.trim() || !form.username.trim()) {
-      setError("Nombre, host y usuario son obligatorios.");
+    if (!form.name.trim()) {
+      setError("El nombre es obligatorio.");
       return;
     }
-    if (form.authType !== "password" && !form.privateKeyPath?.trim()) {
-      setError("Indica la ruta de la llave privada (.pem o .ppk).");
-      return;
+    if (isMqtt) {
+      if (!form.mqttBrokerId) {
+        setError("Elige un broker MQTT.");
+        return;
+      }
+      if (!form.deviceId?.trim() || !form.deviceSecret?.trim()) {
+        setError("Device ID y secreto compartido son obligatorios.");
+        return;
+      }
+      if (!form.username.trim()) {
+        setError("Indica el usuario de shell en el dispositivo.");
+        return;
+      }
+    } else {
+      if (!form.host.trim() || !form.username.trim()) {
+        setError("Host y usuario son obligatorios.");
+        return;
+      }
+      if (form.authType !== "password" && !form.privateKeyPath?.trim()) {
+        setError("Indica la ruta de la llave privada (.pem o .ppk).");
+        return;
+      }
+      const rememberPass = !!(form.storeKeyPassphrase || form.authType === "privateKeyWithPass");
+      if (rememberPass && !form.passphrase?.trim()) {
+        setError("Indica la passphrase de la llave o desmarca «Recordar passphrase».");
+        return;
+      }
     }
     let tunnels: LocalTunnel[] | undefined;
-    try {
-      tunnels = normalizeTunnelsForSave(form.tunnels);
-    } catch (e) {
-      setError(String(e));
-      return;
+    if (!isMqtt) {
+      try {
+        tunnels = normalizeTunnelsForSave(form.tunnels);
+      } catch (e) {
+        setError(String(e));
+        return;
+      }
     }
     setError("");
     setSaving(true);
     void Promise.resolve(
       onSave({
         ...form,
+        kind: isMqtt ? "mqtt" : "ssh",
         name: form.name.trim(),
-        host: form.host.trim(),
+        host: isMqtt ? "" : form.host.trim(),
         username: form.username.trim(),
-        tunnels,
+        deviceId: form.deviceId?.trim(),
+        deviceSecret: form.deviceSecret,
+        storeKeyPassphrase: isMqtt ? false : !!(form.storeKeyPassphrase || form.authType === "privateKeyWithPass"),
+        tunnels: isMqtt ? undefined : tunnels,
       }),
     )
       .catch((e) => setError(String(e)))
@@ -118,32 +174,105 @@ export function ServerModal({
         <section className="form-section">
           <h3>Conexión</h3>
           <label>
+            Tipo de sesión
+            <select
+              value={form.kind ?? "ssh"}
+              onChange={(e) => {
+                const kind = e.target.value as ServerKind;
+                if (kind === "mqtt") {
+                  setForm((f) => ({
+                    ...emptyMqtt,
+                    id: f.id,
+                    name: f.name,
+                    folderId: f.folderId,
+                    mqttBrokerId: mqttBrokers[0]?.id ?? "",
+                  }));
+                } else {
+                  setForm((f) => ({
+                    ...emptySsh,
+                    id: f.id,
+                    name: f.name,
+                    folderId: f.folderId,
+                    tunnels: f.tunnels ?? [],
+                  }));
+                }
+              }}
+            >
+              <option value="ssh">SSH (host directo)</option>
+              <option value="mqtt">MQTT (agente en Raspberry / Linux)</option>
+            </select>
+          </label>
+          <label>
             Nombre
             <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="AWS prod" />
           </label>
-          <div className="form-row">
-            <label className="grow">
-              Host
-              <input
-                value={form.host}
-                onChange={(e) => setForm({ ...form, host: e.target.value })}
-                placeholder="ec2-xx.compute.amazonaws.com o IP"
-              />
-            </label>
-            <label className="port-field">
-              Puerto
-              <input
-                type="number"
-                value={form.port}
-                onChange={(e) => setForm({ ...form, port: Number(e.target.value) || 22 })}
-              />
-            </label>
-          </div>
-          <label>
-            Usuario
-            <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-          </label>
-          <AwsPresets onPick={(user) => setForm((f) => ({ ...f, username: user }))} />
+          {isMqtt ? (
+            <>
+              <label>
+                Broker MQTT
+                <select
+                  value={form.mqttBrokerId ?? ""}
+                  onChange={(e) => setForm({ ...form, mqttBrokerId: e.target.value })}
+                >
+                  <option value="">(elige uno)</option>
+                  {mqttBrokers.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              {mqttBrokers.length === 0 && (
+                <p className="muted">Añade un broker MQTT desde el panel lateral antes de guardar.</p>
+              )}
+              <label>
+                Device ID (del agente)
+                <input
+                  value={form.deviceId ?? ""}
+                  onChange={(e) => setForm({ ...form, deviceId: e.target.value })}
+                  placeholder="rpi-… desde --show-device-id"
+                />
+              </label>
+              <label>
+                Secreto compartido
+                <input
+                  type="password"
+                  value={form.deviceSecret ?? ""}
+                  onChange={(e) => setForm({ ...form, deviceSecret: e.target.value })}
+                />
+              </label>
+              <label>
+                Usuario shell remoto
+                <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+              </label>
+            </>
+          ) : (
+            <>
+              <div className="form-row">
+                <label className="grow">
+                  Host
+                  <input
+                    value={form.host}
+                    onChange={(e) => setForm({ ...form, host: e.target.value })}
+                    placeholder="ec2-xx.compute.amazonaws.com o IP"
+                  />
+                </label>
+                <label className="port-field">
+                  Puerto
+                  <input
+                    type="number"
+                    value={form.port}
+                    onChange={(e) => setForm({ ...form, port: Number(e.target.value) || 22 })}
+                  />
+                </label>
+              </div>
+              <label>
+                Usuario
+                <input value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+              </label>
+              <AwsPresets onPick={(user) => setForm((f) => ({ ...f, username: user }))} />
+            </>
+          )}
           <label>
             Carpeta
             <select value={form.folderId} onChange={(e) => setForm({ ...form, folderId: e.target.value })}>
@@ -157,16 +286,25 @@ export function ServerModal({
           </label>
         </section>
 
+        {!isMqtt && (
         <section className="form-section">
           <h3>Autenticación</h3>
           <label>
             Método
             <select
               value={form.authType}
-              onChange={(e) => setForm({ ...form, authType: e.target.value as ServerProfile["authType"] })}
+              onChange={(e) => {
+                const authType = e.target.value as ServerProfile["authType"];
+                setForm((f) => ({
+                  ...f,
+                  authType,
+                  storeKeyPassphrase: authType === "privateKeyWithPass" ? true : f.storeKeyPassphrase,
+                  passphrase: authType === "password" ? "" : f.passphrase,
+                }));
+              }}
             >
               <option value="privateKey">Llave privada (.pem / .ppk)</option>
-              <option value="privateKeyWithPass">Llave cifrada + passphrase</option>
+              <option value="privateKeyWithPass">Llave cifrada + passphrase (guardada)</option>
               <option value="password">Contraseña</option>
             </select>
           </label>
@@ -209,14 +347,36 @@ export function ServerModal({
                 </div>
                 <span className="field-hint">{keyHelp}</span>
               </label>
-              {form.authType === "privateKeyWithPass" && (
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={!!(form.storeKeyPassphrase || form.authType === "privateKeyWithPass")}
+                  onChange={(e) => {
+                    const on = e.target.checked;
+                    setForm((f) => ({
+                      ...f,
+                      storeKeyPassphrase: on,
+                      authType:
+                        on && f.authType === "privateKey"
+                          ? "privateKeyWithPass"
+                          : !on && f.authType === "privateKeyWithPass"
+                            ? "privateKey"
+                            : f.authType,
+                      passphrase: on ? f.passphrase : "",
+                    }));
+                  }}
+                />
+                Recordar passphrase de la llave (cifrada con la frase maestra)
+              </label>
+              {(form.storeKeyPassphrase || form.authType === "privateKeyWithPass") && (
                 <label>
-                  Passphrase
+                  Passphrase de la llave
                   <input
                     type="password"
                     value={form.passphrase ?? ""}
                     onChange={(e) => setForm({ ...form, passphrase: e.target.value })}
-                    placeholder="Obligatoria para .ppk cifrado"
+                    placeholder=".ppk / .pem cifrados"
+                    autoComplete="off"
                   />
                 </label>
               )}
@@ -241,7 +401,9 @@ export function ServerModal({
             </>
           )}
         </section>
+        )}
 
+        {!isMqtt && (
         <section className="form-section">
           <h3>Túneles locales</h3>
           <p className="field-hint">
@@ -297,6 +459,7 @@ export function ServerModal({
             + Añadir túnel
           </button>
         </section>
+        )}
 
         {error && <p className="form-error">{error}</p>}
 

@@ -18,6 +18,7 @@ import (
 
 const dialTimeout = 15 * time.Second
 const sessionCloseTimeout = 4 * time.Second
+const sshKeepAliveInterval = 45 * time.Second
 
 type FileEntry struct {
 	Name    string `json:"name"`
@@ -80,6 +81,7 @@ func Connect(profile config.ServerProfile, sessionID string, kh *KnownHosts, emi
 		}
 		return nil, err
 	}
+	go startSSHKeepAlive(client)
 
 	sftpClient, err := sftp.NewClient(client)
 	if err != nil {
@@ -507,4 +509,18 @@ func (s *Session) Close() {
 
 func (s *Session) WaitClosed() {
 	<-s.readDone
+}
+
+func startSSHKeepAlive(client *ssh.Client) {
+	if client == nil {
+		return
+	}
+	ticker := time.NewTicker(sshKeepAliveInterval)
+	defer ticker.Stop()
+	for range ticker.C {
+		_, _, err := client.SendRequest("keepalive@mobagpdm.dev", true, nil)
+		if err != nil {
+			return
+		}
+	}
 }

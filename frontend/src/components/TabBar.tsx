@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { TabState } from "../types";
 
 type DropHint = { id: string; place: "before" | "after" };
@@ -18,6 +18,11 @@ export function TabBar({
 }) {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dropHint, setDropHint] = useState<DropHint | null>(null);
+  const activeTabRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    activeTabRef.current?.scrollIntoView({ inline: "nearest", block: "nearest" });
+  }, [activeId]);
 
   const sessionTabs = tabs.filter((t) => t.kind !== "agent-hub");
   const agentTab = tabs.find((t) => t.kind === "agent-hub");
@@ -56,6 +61,8 @@ export function TabBar({
       <button
         key={t.id}
         type="button"
+        ref={t.id === activeId ? activeTabRef : undefined}
+        title={t.kind === "agent-hub" ? t.title : `${t.title} (Ctrl+← / Ctrl+→)`}
         className={[
           "tab",
           t.id === activeId ? "active" : "",

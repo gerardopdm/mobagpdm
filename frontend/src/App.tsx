@@ -6,13 +6,20 @@ import {
   Disconnect,
   DisconnectAll,
   GetConfig,
+  GetConnectedServerIDs,
   GetDataDir,
+  GetVaultStatus,
+  SetupVault,
+  UnlockVault,
+  ChangeVaultPassphrase,
   PickOpenDirectory,
   PickOpenFiles,
   PickSaveFile,
   ReadRemoteFile,
   SaveFolder,
   SaveServer,
+  SaveMqttBroker,
+  DeleteMqttBroker,
   SaveTerminalOutput,
   SftpDownload,
   SftpDownloadToDir,
@@ -29,6 +36,7 @@ import { config } from "../wailsjs/go/models";
 import { serverProfileDuplicate } from "./duplicateServer";
 import { ServerSidebar } from "./components/ServerSidebar";
 import { ServerModal } from "./components/ServerModal";
+import { MqttBrokerModal } from "./components/MqttBrokerModal";
 import { TabBar } from "./components/TabBar";
 import { TerminalView } from "./components/TerminalView";
 import { FilePanel } from "./components/FilePanel";
@@ -38,9 +46,13 @@ import { PassphraseModal } from "./components/PassphraseModal";
 import { FolderNameModal } from "./components/FolderNameModal";
 import { ConfirmModal } from "./components/ConfirmModal";
 import { CommandHistoryModal } from "./components/CommandHistoryModal";
+import { VaultUnlockModal } from "./components/VaultUnlockModal";
+import { VaultChangePassphraseModal } from "./components/VaultChangePassphraseModal";
+import { ConnectingModal } from "./components/ConnectingModal";
+import { ConnectErrorModal } from "./components/ConnectErrorModal";
 import { AgentHubView, type AgentHubSubView } from "./components/AgentHubView";
-import type { ConnectResult, FileEntry, StoreData, TabState, ServerProfile } from "./types";
-import { formatAppError } from "./types";
+import type { ConnectResult, FileEntry, StoreData, TabState, ServerProfile, MqttBroker } from "./types";
+import { formatAppError, isMqttServer } from "./types";
 import { AGENT_HUB_TAB, AGENT_HUB_TAB_ID } from "./types";
 import { PanelResizeHandle } from "./components/PanelResizeHandle";
 import { usePanelLayout } from "./hooks/usePanelLayout";
@@ -66,7 +78,8 @@ function userTabsOnly(tabs: TabState[]) {
 }
 
 export default function App() {
-  const [store, setStore] = useState<StoreData>({ folders: [], servers: [] });
+  const [store, setStore] = useState<StoreData>({ folders: [], servers: [], mqttBrokers: [] });
+  const [mqttBrokerModal, setMqttBrokerModal] = useState<MqttBroker | null | undefined>(undefined);
   const [dataDir, setDataDir] = useState("");
   const [tabs, setTabs] = useState<TabState[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
@@ -93,6 +106,21 @@ export default function App() {
   const [folderModalParentId, setFolderModalParentId] = useState("");
   const [serverToDelete, setServerToDelete] = useState<ServerProfile | null>(null);
   const [commandHistoryOpen, setCommandHistoryOpen] = useState(false);
+  const [vaultLocked, setVaultLocked] = useState(true);
+  const [vaultNeedsSetup, setVaultNeedsSetup] = useState(false);
+  const [vaultError, setVaultError] = useState("");
+  const [connectedServerIds, setConnectedServerIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [connectingModal, setConnectingModal] = useState<{
+    serverId: string;
+    reconnect?: boolean;
+  } | null>(null);
+  const [connectError, setConnectError] = useState<{
+    serverName: string;
+    hostLine?: string;
+    message: string;
+  } | null>(null);
+  const [vaultChangeOpen, setVaultChangeOpen] = useState(false);
+  const [vaultChangeError, setVaultChangeError] = useState("");
 
   const {
     sidebarWidth,
@@ -106,6 +134,10 @@ export default function App() {
   } = usePanelLayout();
 
   const activeTab = useMemo(() => tabs.find((t) => t.id === activeTabId) ?? null, [tabs, activeTabId]);
+  const tabsRef = useRef(tabs);
+  const activeTabIdRef = useRef(activeTabId);
+  tabsRef.current = tabs;
+  activeTabIdRef.current = activeTabId;
   const showFilePanel =
     activeTab?.kind === "terminal" && !activeTab.sessionStopped && !filePanelCollapsed;
   const showFilePanelRail = activeTab?.kind === "terminal" && !activeTab.sessionStopped && filePanelCollapsed;
@@ -164,16 +196,49 @@ export default function App() {
     setStore({
       folders: [...(cfg.folders ?? [])],
       servers: [...(cfg.servers ?? [])] as ServerProfile[],
+      mqttBrokers: [...(cfg.mqttBrokers ?? [])] as MqttBroker[],
     });
   }, []);
 
+  const refreshConnectedServers = useCallback(async () => {
+    try {
+      const ids = await GetConnectedServerIDs();
+      setConnectedServerIds(new Set(ids ?? []));
+    } catch {
+      setConnectedServerIds(new Set());
+    }
+  }, []);
+
+  const refreshVaultStatus = useCallback(async () => {
+    const raw = await GetVaultStatus();
+    const st = config.VaultStatus.createFrom(raw);
+    setVaultNeedsSetup(!!st.needsSetup);
+    setVaultLocked(!!st.locked);
+    if (!st.locked) {
+      setVaultError("");
+      await refreshConfig();
+      await refreshConnectedServers();
+    }
+  }, [refreshConfig, refreshConnectedServers]);
+
   useEffect(() => {
-    void refreshConfig();
+    void refreshVaultStatus();
     void GetDataDir().then(setDataDir);
-    return EventsOn("config-updated", () => {
+    const unsubCfg = EventsOn("config-updated", () => {
       void refreshConfig();
     });
-  }, [refreshConfig]);
+    const unsubVault = EventsOn("vault-unlocked", () => {
+      void refreshVaultStatus();
+    });
+    const unsubSessions = EventsOn("sessions-updated", (ids: string[]) => {
+      setConnectedServerIds(new Set(ids ?? []));
+    });
+    return () => {
+      unsubCfg();
+      unsubVault();
+      unsubSessions();
+    };
+  }, [refreshConfig, refreshVaultStatus]);
 
   useEffect(() => {
     const onPageHide = () => {
@@ -265,8 +330,28 @@ export default function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+      if (document.querySelector(".modal")) return;
+
+      const isLeft = e.key === "ArrowLeft" || e.key === "Left";
+      const isRight = e.key === "ArrowRight" || e.key === "Right";
+      if (isLeft || isRight) {
+        const cycle = userTabsOnly(tabsRef.current);
+        if (cycle.length === 0) return;
+        const idx = cycle.findIndex((t) => t.id === activeTabIdRef.current);
+        if (cycle.length === 1 && idx === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        const delta = isRight ? 1 : -1;
+        const nextIdx =
+          idx < 0 ? (delta > 0 ? 0 : cycle.length - 1) : (idx + delta + cycle.length) % cycle.length;
+        const nextId = cycle[nextIdx]!.id;
+        if (nextId !== activeTabIdRef.current) setActiveTabId(nextId);
+        return;
+      }
+
       if (e.key.toLowerCase() !== "h") return;
-      if (!activeTab || activeTab.kind !== "terminal") return;
+      const tab = tabsRef.current.find((t) => t.id === activeTabIdRef.current);
+      if (!tab || tab.kind !== "terminal") return;
       const t = e.target;
       if (t instanceof HTMLElement && t.closest(".monaco-editor")) return;
       e.preventDefault();
@@ -275,7 +360,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [activeTab]);
+  }, []);
 
   const openAgentHub = useCallback(
     (sub: AgentHubSubView = "live", focus = true) => {
@@ -311,15 +396,39 @@ export default function App() {
     setAgentSubView("live");
   }, [showAgentSection, dismissAgentSection]);
 
+  const serverConnectHostLine = useCallback((s: ServerProfile) => {
+    if (isMqttServer(s)) {
+      return `MQTT · ${s.deviceId ?? "?"} · ${s.username}`;
+    }
+    return `${s.username}@${s.host}:${s.port || 22}`;
+  }, []);
+
+  const reportConnectFailure = useCallback(
+    (serverId: string, message: string) => {
+      const server = store.servers.find((s) => s.id === serverId);
+      setConnectError({
+        serverName: server?.name ?? "Servidor",
+        hostLine: server ? serverConnectHostLine(server) : undefined,
+        message,
+      });
+      setStatus(message);
+    },
+    [store.servers, serverConnectHostLine],
+  );
+
   const openSessionTab = useCallback(
     async (serverId: string, retryTrust = false, connectPassphrase = "") => {
+      setConnectError(null);
       setConnectingId(serverId);
-      setStatus("Conectando...");
+      setConnectingModal({ serverId, reconnect: false });
       let result: ConnectResult;
       try {
         result = await Connect(serverId, connectPassphrase);
+      } catch (e) {
+        result = { errorMessage: formatAppError(e) };
       } finally {
         setConnectingId(null);
+        setConnectingModal(null);
       }
       if (result.needsTrust && result.unknownHost && !retryTrust) {
         setPassphrasePrompt(null);
@@ -338,19 +447,19 @@ export default function App() {
         if (connectPassphrase) {
           setPassphrasePrompt({ serverId, error: result.errorMessage });
         } else {
-          setStatus(result.errorMessage);
+          reportConnectFailure(serverId, result.errorMessage);
         }
         return;
       }
       if (!result.sessionId) {
-        setStatus("No se obtuvo sesión");
+        reportConnectFailure(serverId, "No se obtuvo sesión");
         return;
       }
       const server = store.servers.find((s) => s.id === serverId);
       const tab: TabState = {
         id: newTabId(),
         kind: "terminal",
-        title: server?.name ?? "SSH",
+        title: server?.name ?? (server && isMqttServer(server) ? "MQTT" : "SSH"),
         serverId,
         sessionId: result.sessionId,
         sessionStopped: false,
@@ -361,21 +470,25 @@ export default function App() {
       setStatus("Conectado");
       void refreshFiles(result.sessionId, "/");
     },
-    [refreshFiles, store.servers],
+    [refreshFiles, store.servers, reportConnectFailure],
   );
 
   const reconnectTerminalTab = useCallback(
     async (tabId: string, connectPassphrase = "") => {
       const tab = tabs.find((t) => t.id === tabId);
       if (!tab || tab.kind !== "terminal") return;
+      setConnectError(null);
       setConnectingId(tab.serverId);
-      setStatus("Reconectando...");
+      setConnectingModal({ serverId: tab.serverId, reconnect: true });
       let result: ConnectResult;
       try {
         await Disconnect(tab.sessionId);
         result = await Connect(tab.serverId, connectPassphrase);
+      } catch (e) {
+        result = { errorMessage: formatAppError(e) };
       } finally {
         setConnectingId(null);
+        setConnectingModal(null);
       }
       if (result.needsTrust && result.unknownHost) {
         setPassphrasePrompt(null);
@@ -393,11 +506,15 @@ export default function App() {
         return;
       }
       if (result.errorMessage) {
-        setStatus(result.errorMessage);
+        if (connectPassphrase) {
+          setPassphrasePrompt({ serverId: tab.serverId, error: result.errorMessage });
+        } else {
+          reportConnectFailure(tab.serverId, result.errorMessage);
+        }
         return;
       }
       if (!result.sessionId) {
-        setStatus("No se obtuvo sesión");
+        reportConnectFailure(tab.serverId, "No se obtuvo sesión");
         return;
       }
       setFilesBySession((prev) => {
@@ -409,7 +526,7 @@ export default function App() {
       setStatus("Conectado");
       void refreshFiles(result.sessionId, "/");
     },
-    [tabs, patchTab, refreshFiles],
+    [tabs, patchTab, refreshFiles, reportConnectFailure],
   );
 
   const saveTerminalToFile = useCallback(async (tabTitle: string, text: string) => {
@@ -506,6 +623,32 @@ export default function App() {
     setActiveTabId(tab.id);
   };
 
+  const connectingServer = connectingModal
+    ? store.servers.find((s) => s.id === connectingModal.serverId)
+    : undefined;
+
+  const handleVaultSubmit = async (passphrase: string) => {
+    setVaultError("");
+    try {
+      if (vaultNeedsSetup) {
+        await SetupVault(passphrase);
+      } else {
+        await UnlockVault(passphrase);
+      }
+      await refreshVaultStatus();
+    } catch (e) {
+      setVaultError(formatAppError(e));
+    }
+  };
+
+  if (vaultLocked) {
+    return (
+      <div className="app-root vault-locked-shell">
+        <VaultUnlockModal needsSetup={vaultNeedsSetup} error={vaultError} onSubmit={handleVaultSubmit} />
+      </div>
+    );
+  }
+
   return (
     <div className="app-root">
       {sidebarCollapsed ? (
@@ -526,6 +669,7 @@ export default function App() {
               dataDir={dataDir}
               selectedId={selectedServerId}
               connectingId={connectingId}
+              connectedServerIds={connectedServerIds}
               agentPanelOpen={agentPinned}
               agentBusy={agentLive && !agentPinned}
               showAgentSection={showAgentSection}
@@ -537,6 +681,10 @@ export default function App() {
           window.clearTimeout(agentIdleRef.current);
           setAgentSubView("bitacora");
           setActiveTabId(AGENT_HUB_TAB_ID);
+        }}
+        onChangeVaultPassphrase={() => {
+          setVaultChangeError("");
+          setVaultChangeOpen(true);
         }}
         onSelect={setSelectedServerId}
         onConnect={(id) => void openSessionTab(id)}
@@ -588,6 +736,18 @@ export default function App() {
           await SaveServer(new config.ServerProfile({ ...s, folderId: targetFolderId, port: s.port || 22 }));
           await refreshConfig();
         }}
+        onAddMqttBroker={() => setMqttBrokerModal(null)}
+        onEditMqttBroker={(b) => setMqttBrokerModal(b)}
+        onDeleteMqttBroker={async (id) => {
+          if (!confirm("¿Eliminar este broker MQTT?")) return;
+          try {
+            await DeleteMqttBroker(id);
+            await refreshConfig();
+            setStatus("Broker MQTT eliminado");
+          } catch (e) {
+            setStatus(formatAppError(e));
+          }
+        }}
         onMoveFolderToParent={async (folderId, parentId) => {
           const f = store.folders.find((x) => x.id === folderId);
           const targetParentId = parentId ?? "";
@@ -616,7 +776,7 @@ export default function App() {
           {tabs.length === 0 ? (
             <div className="empty-state">
               <p>Sesiones de usuario</p>
-              <p className="muted">Doble clic en un servidor SSH para abrir una pestaña.</p>
+              <p className="muted">Doble clic en un servidor (SSH o MQTT) para abrir una pestaña.</p>
               <p className="muted">Clic derecho para editar o eliminar.</p>
             </div>
           ) : !activeTab ? null : (
@@ -641,6 +801,8 @@ export default function App() {
                       <TerminalView
                         sessionId={t.sessionId}
                         sessionStopped={t.sessionStopped}
+                        active={t.id === activeTab.id}
+                        interceptSessionSwitchKeys={userTabsOnly(tabs).length > 1}
                         onData={(b64) => TerminalInput(t.sessionId, b64)}
                         onResize={(c, r) => TerminalResize(t.sessionId, c, r)}
                         onSessionStopped={() => patchTab(t.id, { sessionStopped: true })}
@@ -722,12 +884,61 @@ export default function App() {
         <ServerModal
           initial={modalServer}
           folders={store.folders}
+          mqttBrokers={store.mqttBrokers ?? []}
           onClose={() => setModalServer(undefined)}
           onSave={async (s) => {
-            await SaveServer(new config.ServerProfile({ ...s, port: s.port || 22 }));
+            const port = s.kind === "mqtt" ? s.port || 0 : s.port || 22;
+            await SaveServer(new config.ServerProfile({ ...s, port }));
             await refreshConfig();
             setModalServer(undefined);
           }}
+        />
+      )}
+      {mqttBrokerModal !== undefined && (
+        <MqttBrokerModal
+          initial={mqttBrokerModal}
+          onClose={() => setMqttBrokerModal(undefined)}
+          onSave={async (b) => {
+            await SaveMqttBroker(new config.MqttBroker({ ...b }));
+            await refreshConfig();
+            setMqttBrokerModal(undefined);
+            setStatus("Broker MQTT guardado");
+          }}
+        />
+      )}
+      {vaultChangeOpen && (
+        <VaultChangePassphraseModal
+          error={vaultChangeError}
+          onClose={() => {
+            setVaultChangeOpen(false);
+            setVaultChangeError("");
+          }}
+          onSubmit={async (current, next) => {
+            setVaultChangeError("");
+            try {
+              await ChangeVaultPassphrase(current, next);
+              setVaultChangeOpen(false);
+              setStatus("Frase maestra actualizada");
+            } catch (e) {
+              setVaultChangeError(formatAppError(e));
+            }
+          }}
+        />
+      )}
+      {connectingModal && connectingServer && (
+        <ConnectingModal
+          serverName={connectingServer.name}
+          hostLine={serverConnectHostLine(connectingServer)}
+          reconnect={connectingModal.reconnect}
+          transport={isMqttServer(connectingServer) ? "mqtt" : "ssh"}
+        />
+      )}
+      {connectError && (
+        <ConnectErrorModal
+          serverName={connectError.serverName}
+          hostLine={connectError.hostLine}
+          message={connectError.message}
+          onClose={() => setConnectError(null)}
         />
       )}
       {passphrasePrompt && (
@@ -739,16 +950,33 @@ export default function App() {
             setPendingReconnectTabId(null);
             setStatus("");
           }}
-          onSubmit={(passphrase) => {
+          onSubmit={(passphrase, rememberInProfile) => {
             const serverId = passphrasePrompt.serverId;
             const reconnectTab = pendingReconnectTabId;
             setPassphrasePrompt(null);
             setPendingReconnectTabId(null);
-            if (reconnectTab) {
-              void reconnectTerminalTab(reconnectTab, passphrase);
-            } else {
-              void openSessionTab(serverId, false, passphrase);
-            }
+            void (async () => {
+              if (rememberInProfile) {
+                const s = store.servers.find((x) => x.id === serverId);
+                if (s) {
+                  await SaveServer(
+                    new config.ServerProfile({
+                      ...s,
+                      passphrase,
+                      storeKeyPassphrase: true,
+                      authType: s.authType === "privateKey" ? "privateKeyWithPass" : s.authType,
+                      port: s.port || 22,
+                    }),
+                  );
+                  await refreshConfig();
+                }
+              }
+              if (reconnectTab) {
+                await reconnectTerminalTab(reconnectTab, passphrase);
+              } else {
+                await openSessionTab(serverId, false, passphrase);
+              }
+            })();
           }}
         />
       )}
@@ -827,6 +1055,7 @@ function EditorPane({
       <EditorView
         path={tab.remotePath ?? ""}
         value={content}
+        active={visible}
         onChange={setContent}
         onSave={async (text) => {
           if (!tab.remotePath) return;

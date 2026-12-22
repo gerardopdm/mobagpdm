@@ -4,6 +4,7 @@ import { formatAppError } from "../types";
 
 type MonacoStandaloneEditor = {
   getValue: () => string;
+  focus: () => void;
   addCommand: (keybinding: number, handler: () => void) => void;
 };
 
@@ -12,11 +13,13 @@ type SavePhase = "idle" | "saving" | "ok" | "error";
 export function EditorView({
   path,
   value,
+  active = false,
   onChange,
   onSave,
 }: {
   path: string;
   value: string;
+  active?: boolean;
   onChange: (v: string) => void;
   onSave: (content: string) => void | Promise<void>;
 }) {
@@ -46,6 +49,11 @@ export function EditorView({
       void runSave();
     });
   }, [runSave]);
+
+  useEffect(() => {
+    if (!active) return;
+    editorRef.current?.focus();
+  }, [active]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

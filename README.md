@@ -7,8 +7,10 @@ Cliente SSH portable para Windows (terminal, SFTP, editor remoto), inspirado en 
 1. Copia `build/bin/MobagPDM.exe` y `PORTABLE.txt` a la carpeta que quieras (USB, escritorio, etc.).
 2. Ejecuta el `.exe`. **No hay instalador.**
 3. Se crea automáticamente la carpeta `data` **al lado del ejecutable** con:
-   - `servers.json` — servidores y carpetas
+   - `servers.json` — servidores y carpetas (cifrado con **frase maestra**; contraseñas y, si lo eliges, passphrases de llaves `.pem`/`.ppk` van dentro del cifrado)
    - `known_hosts` — huellas SSH aceptadas
+
+Al abrir la app por primera vez (o tras actualizar con un `servers.json` antiguo en claro) se pide crear una frase maestra; en cada arranque posterior, desbloquear con la misma frase. En el panel de sesiones, **Cambiar frase maestra** re-cifra el archivo (necesitas la frase actual). Para CLI/MCP sin ventana abierta puedes definir `MOBAGPDM_MASTER_PASS` (actualízala manualmente si la cambias en la app).
 
 Para llevar tu configuración a otro equipo, copia el `.exe` y toda la carpeta `data`.
 
@@ -86,4 +88,5 @@ Herramientas MCP: `mobagpdm_list_servers`, `mobagpdm_connect`, `mobagpdm_exec`, 
 - **Túneles locales** por sesión (estilo PuTTY): reenvío `127.0.0.1:puerto` → destino vía SSH (p. ej. bastión → RDS)
 - Atajos de usuario habituales en EC2 (`ec2-user`, `ubuntu`, etc.)
 - Panel SFTP: navegar, subir y descargar
+- **Sesiones MQTT**: brokers configurables y dispositivos (agente en Raspberry/Linux) con terminal y archivos cuando no hay SSH directo. Ver `cmd/mobagpdm-pi-agent/`.
 - Editor remoto (Monaco) con guardado seguro en servidor

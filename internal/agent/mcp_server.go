@@ -10,6 +10,7 @@ import (
 
 	"mobagpdm/internal/apppaths"
 	"mobagpdm/internal/config"
+	"mobagpdm/internal/sessmgr"
 	"mobagpdm/internal/sshclient"
 )
 
@@ -321,6 +322,11 @@ func NewLocalBridge() (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
+	if store.IsLocked() {
+		if err := config.TryUnlockFromEnv(store); err != nil {
+			return nil, fmt.Errorf("%w (define MOBAGPDM_MASTER_PASS o abre MobagPDM)", err)
+		}
+	}
 	dataDir, err := apppaths.DataDir()
 	if err != nil {
 		return nil, err
@@ -329,7 +335,7 @@ func NewLocalBridge() (*Bridge, error) {
 	if err != nil {
 		return nil, err
 	}
-	mgr := sshclient.NewManager(kh, func(string, interface{}) {})
+	mgr := sessmgr.New(store, kh, func(string, interface{}) {})
 	log := NewActivityLog(200, nil)
 	term := NewAgentTerminal(nil)
 	bitacora, _ := NewBitacora()

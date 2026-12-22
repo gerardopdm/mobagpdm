@@ -18,6 +18,8 @@ import (
 	"mobagpdm/internal/apppaths"
 	"mobagpdm/internal/config"
 	"mobagpdm/internal/osdrop"
+	"mobagpdm/internal/mqttclient"
+	"mobagpdm/internal/sessmgr"
 	"mobagpdm/internal/sshclient"
 )
 
@@ -26,7 +28,7 @@ type App struct {
 	store   *config.Store
 	cmdHist *config.CommandHistory
 	known   *sshclient.KnownHosts
-	sessions *sshclient.Manager
+	sessions *sessmgr.Manager
 	agentBridge *agent.Bridge
 	agentHTTP   *agent.HTTPServer
 
@@ -35,6 +37,7 @@ type App struct {
 
 	closeSessionsOnce sync.Once
 	agentStopOnce     sync.Once
+	agentInitOnce     sync.Once
 }
 
 type UnknownHostPayload struct {
@@ -82,38 +85,109 @@ func (a *App) startup(ctx context.Context) {
 		return
 	}
 	a.known = kh
-	a.sessions = sshclient.NewManager(kh, func(event string, data interface{}) {
+	a.sessions = sessmgr.New(store, kh, func(event string, data interface{}) {
 		runtime.EventsEmit(ctx, event, data)
 	})
+	if !store.IsLocked() {
+		a.initAgentStack()
+	}
+}
 
-	actLog := agent.NewActivityLog(500, func(e agent.ActivityEvent) {
-		runtime.EventsEmit(ctx, "agent-activity", e)
-	})
-	agentTerm := agent.NewAgentTerminal(func(e agent.AgentTerminalEvent) {
-		runtime.EventsEmit(ctx, "agent-terminal", e)
-	})
-	agentTerm.Emit(agent.AgentTerminalEvent{
-		Kind: "banner",
-		Text: "Terminal de supervisión del agente IA (solo lectura). Los comandos MCP/CLI se muestran aquí como en una sesión SSH. Bitácora persistente en data/bitacora/.",
-	})
-	bitacora, err := agent.NewBitacora()
-	if err != nil {
-		runtime.LogError(ctx, "bitácora agente: "+err.Error())
+func (a *App) initAgentStack() {
+	if a.ctx == nil || a.store == nil || a.sessions == nil || a.known == nil {
+		return
 	}
-	a.agentBridge = agent.NewBridge(store, a.sessions, kh, actLog, agentTerm, bitacora)
-	token := uuid.NewString()
-	a.agentHTTP = agent.NewHTTPServer(a.agentBridge, agent.DefaultPort(), token)
-	if err := a.agentHTTP.Start(); err != nil {
-		runtime.LogError(ctx, "API agente: "+err.Error())
-	} else {
-		_ = agent.WriteManifest(a.agentHTTP.Port(), token, os.Getpid())
+	a.agentInitOnce.Do(func() {
+		ctx := a.ctx
+		actLog := agent.NewActivityLog(500, func(e agent.ActivityEvent) {
+			runtime.EventsEmit(ctx, "agent-activity", e)
+		})
+		agentTerm := agent.NewAgentTerminal(func(e agent.AgentTerminalEvent) {
+			runtime.EventsEmit(ctx, "agent-terminal", e)
+		})
+		agentTerm.Emit(agent.AgentTerminalEvent{
+			Kind: "banner",
+			Text: "Terminal de supervisión del agente IA (solo lectura). Los comandos MCP/CLI se muestran aquí como en una sesión SSH. Bitácora persistente en data/bitacora/.",
+		})
+		bitacora, err := agent.NewBitacora()
+		if err != nil {
+			runtime.LogError(ctx, "bitácora agente: "+err.Error())
+		}
+		a.agentBridge = agent.NewBridge(a.store, a.sessions, a.known, actLog, agentTerm, bitacora)
+		token := uuid.NewString()
+		a.agentHTTP = agent.NewHTTPServer(a.agentBridge, agent.DefaultPort(), token)
+		if err := a.agentHTTP.Start(); err != nil {
+			runtime.LogError(ctx, "API agente: "+err.Error())
+		} else {
+			_ = agent.WriteManifest(a.agentHTTP.Port(), token, os.Getpid())
+		}
+	})
+}
+
+func (a *App) onVaultUnlocked() {
+	a.initAgentStack()
+	if a.ctx != nil {
+		runtime.EventsEmit(a.ctx, "vault-unlocked", nil)
+		a.emitConfigUpdated()
+		a.emitSessionsUpdated()
 	}
+}
+
+func (a *App) GetVaultStatus() config.VaultStatus {
+	if a.store == nil {
+		return config.VaultStatus{NeedsSetup: true, Locked: true}
+	}
+	return a.store.VaultStatus()
+}
+
+func (a *App) SetupVault(passphrase string) error {
+	if a.store == nil {
+		return fmt.Errorf("almacén no inicializado")
+	}
+	if err := a.store.Setup(passphrase); err != nil {
+		return err
+	}
+	a.onVaultUnlocked()
+	return nil
+}
+
+func (a *App) UnlockVault(passphrase string) error {
+	if a.store == nil {
+		return fmt.Errorf("almacén no inicializado")
+	}
+	if err := a.store.Unlock(passphrase); err != nil {
+		return err
+	}
+	a.onVaultUnlocked()
+	return nil
+}
+
+func (a *App) ChangeVaultPassphrase(currentPassphrase, newPassphrase string) error {
+	if a.store == nil {
+		return fmt.Errorf("almacén no inicializado")
+	}
+	return a.store.ChangePassphrase(currentPassphrase, newPassphrase)
+}
+
+func (a *App) GetConnectedServerIDs() []string {
+	if a.sessions == nil {
+		return nil
+	}
+	return a.sessions.ConnectedServerIDs()
+}
+
+func (a *App) emitSessionsUpdated() {
+	if a.ctx == nil || a.sessions == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "sessions-updated", a.sessions.ConnectedServerIDs())
 }
 
 func (a *App) closeAllSessions() {
 	a.closeSessionsOnce.Do(func() {
 		if a.sessions != nil {
 			a.sessions.DisconnectAll()
+			a.emitSessionsUpdated()
 		}
 	})
 }
@@ -325,14 +399,86 @@ func (a *App) SaveServer(p config.ServerProfile) error {
 	if p.ID == "" {
 		p.ID = uuid.NewString()
 	}
-	if p.Port == 0 {
-		p.Port = 22
+	if p.Kind == "" {
+		p.Kind = "ssh"
+	}
+	if p.IsMQTT() {
+		if strings.TrimSpace(p.MqttBrokerID) == "" {
+			return fmt.Errorf("elige un broker MQTT")
+		}
+		if strings.TrimSpace(p.DeviceID) == "" {
+			return fmt.Errorf("indica el deviceId del agente")
+		}
+		if strings.TrimSpace(p.DeviceSecret) == "" {
+			return fmt.Errorf("indica el secreto compartido del dispositivo")
+		}
+		if _, ok := a.store.MqttBrokerByID(p.MqttBrokerID); !ok {
+			return fmt.Errorf("broker MQTT no encontrado")
+		}
+		if strings.TrimSpace(p.Username) == "" {
+			p.Username = "pi"
+		}
+	} else {
+		if p.Port == 0 {
+			p.Port = 22
+		}
+		p = config.NormalizeServerSecrets(p)
 	}
 	if err := a.store.UpsertServer(p); err != nil {
 		return err
 	}
 	a.emitConfigUpdated()
 	return nil
+}
+
+func (a *App) SaveMqttBroker(b config.MqttBroker) error {
+	if b.ID == "" {
+		b.ID = uuid.NewString()
+	}
+	if strings.TrimSpace(b.Host) == "" {
+		return fmt.Errorf("host del broker obligatorio")
+	}
+	if strings.TrimSpace(b.Name) == "" {
+		b.Name = b.Host
+	}
+	if b.Port == 0 {
+		if b.TLS {
+			b.Port = 8883
+		} else {
+			b.Port = 1883
+		}
+	}
+	if strings.TrimSpace(b.TopicPrefix) == "" {
+		b.TopicPrefix = "mobagpdm/v1"
+	}
+	if err := a.store.UpsertMqttBroker(b); err != nil {
+		return err
+	}
+	a.emitConfigUpdated()
+	return nil
+}
+
+func (a *App) DeleteMqttBroker(id string) error {
+	if err := a.store.DeleteMqttBroker(id); err != nil {
+		return err
+	}
+	a.emitConfigUpdated()
+	return nil
+}
+
+// TestMqttBroker prueba conectividad al broker; si deviceId y secret no están vacíos, hace ping al agente.
+func (a *App) TestMqttBroker(brokerID, deviceID, deviceSecret string) error {
+	broker, ok := a.store.MqttBrokerByID(brokerID)
+	if !ok {
+		return fmt.Errorf("broker no encontrado")
+	}
+	emit := func(string, interface{}) {}
+	if a.ctx != nil {
+		emit = func(event string, data interface{}) {
+			runtime.EventsEmit(a.ctx, event, data)
+		}
+	}
+	return mqttclient.TestBroker(broker, deviceID, deviceSecret, emit)
 }
 
 func (a *App) DeleteServer(id string) error {
@@ -370,15 +516,16 @@ func (a *App) TrustHostKey(keyLine string) error {
 }
 
 func (a *App) profileByID(id string) (config.ServerProfile, bool) {
-	for _, p := range a.store.Get().Servers {
-		if p.ID == id {
-			return p, true
-		}
+	if a.store == nil || a.store.IsLocked() {
+		return config.ServerProfile{}, false
 	}
-	return config.ServerProfile{}, false
+	return a.store.ServerByID(id)
 }
 
 func (a *App) Connect(serverID string, passphrase string) ConnectResult {
+	if a.store != nil && a.store.IsLocked() {
+		return ConnectResult{ErrorMessage: "desbloquea el almacén con la frase maestra"}
+	}
 	profile, ok := a.profileByID(serverID)
 	if !ok {
 		return ConnectResult{ErrorMessage: "servidor no encontrado"}
@@ -388,6 +535,14 @@ func (a *App) Connect(serverID string, passphrase string) ConnectResult {
 	}
 	if passphrase != "" {
 		profile.Passphrase = passphrase
+	}
+	if profile.IsMQTT() {
+		sid, err := a.sessions.Connect(profile)
+		if err != nil {
+			return ConnectResult{ErrorMessage: err.Error()}
+		}
+		a.emitSessionsUpdated()
+		return ConnectResult{SessionID: sid}
 	}
 	sid, err := a.sessions.Connect(profile)
 	if err != nil {
@@ -407,6 +562,7 @@ func (a *App) Connect(serverID string, passphrase string) ConnectResult {
 		}
 		return ConnectResult{ErrorMessage: err.Error()}
 	}
+	a.emitSessionsUpdated()
 	return ConnectResult{SessionID: sid}
 }
 
@@ -417,6 +573,7 @@ func unwrapUnknown(err error) *sshclient.UnknownHostError {
 func (a *App) Disconnect(sessionID string) {
 	a.dropLineBuffer(sessionID)
 	a.sessions.Disconnect(sessionID)
+	a.emitSessionsUpdated()
 }
 
 func (a *App) dropLineBuffer(sessionID string) {
@@ -455,12 +612,12 @@ func (a *App) ExecuteServerCommand(sessionID, command string) error {
 	if command == "" {
 		return fmt.Errorf("comando vacío")
 	}
-	s, err := a.sessions.Get(sessionID)
+	serverID, err := a.sessions.ServerID(sessionID)
 	if err != nil {
 		return err
 	}
-	a.recordServerCommand(s.ServerID, command)
-	return s.WriteInput([]byte(command + "\r"))
+	a.recordServerCommand(serverID, command)
+	return a.sessions.WriteInput(sessionID, []byte(command+"\r"))
 }
 
 func (a *App) TerminalInput(sessionID, dataB64 string) error {
@@ -468,42 +625,29 @@ func (a *App) TerminalInput(sessionID, dataB64 string) error {
 	if err != nil {
 		return err
 	}
-	s, err := a.sessions.Get(sessionID)
-	if err != nil {
-		return err
-	}
 	submitted := a.feedLineBuffer(sessionID, raw)
-	if err := s.WriteInput(raw); err != nil {
-		return err
+	werr := a.sessions.WriteInput(sessionID, raw)
+	if werr != nil {
+		return werr
 	}
-	for _, cmd := range submitted {
-		a.recordServerCommand(s.ServerID, cmd)
+	if serverID, err := a.sessions.ServerID(sessionID); err == nil {
+		for _, cmd := range submitted {
+			a.recordServerCommand(serverID, cmd)
+		}
 	}
 	return nil
 }
 
 func (a *App) TerminalResize(sessionID string, cols, rows int) error {
-	s, err := a.sessions.Get(sessionID)
-	if err != nil {
-		return err
-	}
-	return s.Resize(cols, rows)
+	return a.sessions.Resize(sessionID, cols, rows)
 }
 
 func (a *App) SftpList(sessionID, path string) ([]sshclient.FileEntry, error) {
-	s, err := a.sessions.Get(sessionID)
-	if err != nil {
-		return nil, err
-	}
-	return s.ListDir(path)
+	return a.sessions.ListDir(sessionID, path)
 }
 
 func (a *App) SftpDownload(sessionID, remotePath, localPath string) error {
-	s, err := a.sessions.Get(sessionID)
-	if err != nil {
-		return err
-	}
-	return s.Download(remotePath, localPath)
+	return a.sessions.Download(sessionID, remotePath, localPath)
 }
 
 func (a *App) SftpDownloadToDir(sessionID, remotePath, localDir string) (string, error) {
@@ -519,11 +663,7 @@ func (a *App) SftpDownloadToDir(sessionID, remotePath, localDir string) (string,
 }
 
 func (a *App) SftpUpload(sessionID, localPath, remotePath string) error {
-	s, err := a.sessions.Get(sessionID)
-	if err != nil {
-		return err
-	}
-	return s.Upload(localPath, remotePath)
+	return a.sessions.Upload(sessionID, localPath, remotePath)
 }
 
 func (a *App) GetExternalDropDirectory() (string, error) {
@@ -565,19 +705,11 @@ func (a *App) StartRemoteFileDrag(sessionID string, remotePaths []string) error 
 }
 
 func (a *App) ReadRemoteFile(sessionID, path string) (sshclient.RemoteFile, error) {
-	s, err := a.sessions.Get(sessionID)
-	if err != nil {
-		return sshclient.RemoteFile{}, err
-	}
-	return s.ReadFile(path)
+	return a.sessions.ReadFile(sessionID, path)
 }
 
 func (a *App) WriteRemoteFile(sessionID, path, content string, modTime int64) error {
-	s, err := a.sessions.Get(sessionID)
-	if err != nil {
-		return err
-	}
-	return s.WriteFile(path, content, modTime)
+	return a.sessions.WriteFile(sessionID, path, content, modTime)
 }
 
 func (a *App) PickOpenFile() (string, error) {

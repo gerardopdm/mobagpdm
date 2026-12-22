@@ -2,6 +2,11 @@ import { useEffect, useRef } from "react";
 import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
+import {
+  XtermSelectionCopyButton,
+  bindXtermSelectionCopy,
+  useXtermSelectionCopy,
+} from "../xterm/selectionCopy";
 import "@xterm/xterm/css/xterm.css";
 
 function toB64(bytes: Uint8Array) {
@@ -45,6 +50,8 @@ function writeSessionStoppedBanner(term: Terminal) {
 export function TerminalView({
   sessionId,
   sessionStopped = false,
+  active = false,
+  interceptSessionSwitchKeys = false,
   onData,
   onResize,
   onSessionStopped,
@@ -54,6 +61,8 @@ export function TerminalView({
 }: {
   sessionId: string;
   sessionStopped?: boolean;
+  active?: boolean;
+  interceptSessionSwitchKeys?: boolean;
   onData: (b64: string) => void;
   onResize: (cols: number, rows: number) => void;
   onSessionStopped?: () => void;
@@ -61,8 +70,11 @@ export function TerminalView({
   onRestartSession?: () => void;
   onSaveOutput?: (text: string) => void;
 }) {
+  const shellRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
+  const { anchor: copyAnchor, text: copyText, onAnchor: onCopyAnchor, clear: clearCopyUi } =
+    useXtermSelectionCopy();
   const stoppedRef = useRef(sessionStopped);
   const bannerShownRef = useRef(false);
   const onDataRef = useRef(onData);
@@ -71,6 +83,8 @@ export function TerminalView({
   const onExitTabRef = useRef(onExitTab);
   const onRestartSessionRef = useRef(onRestartSession);
   const onSaveOutputRef = useRef(onSaveOutput);
+  const activeRef = useRef(active);
+  const interceptSessionSwitchKeysRef = useRef(interceptSessionSwitchKeys);
   onDataRef.current = onData;
   onResizeRef.current = onResize;
   onSessionStoppedRef.current = onSessionStopped;
@@ -78,6 +92,8 @@ export function TerminalView({
   onRestartSessionRef.current = onRestartSession;
   onSaveOutputRef.current = onSaveOutput;
   stoppedRef.current = sessionStopped;
+  activeRef.current = active;
+  interceptSessionSwitchKeysRef.current = interceptSessionSwitchKeys;
 
   useEffect(() => {
     if (!sessionStopped || !termRef.current || bannerShownRef.current) return;
@@ -107,8 +123,19 @@ export function TerminalView({
       writeSessionStoppedBanner(term);
     }
     onResizeRef.current(term.cols, term.rows);
+    if (activeRef.current) term.focus();
 
     term.attachCustomKeyEventHandler((event) => {
+      if (
+        interceptSessionSwitchKeysRef.current &&
+        event.ctrlKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.shiftKey &&
+        (event.key === "ArrowLeft" || event.key === "ArrowRight" || event.key === "Left" || event.key === "Right")
+      ) {
+        return false;
+      }
       if (!stoppedRef.current) return true;
       if (event.type !== "keydown") return false;
       if (event.key === "Enter") {
@@ -183,7 +210,12 @@ export function TerminalView({
     };
     host.addEventListener("contextmenu", onContextMenu, { capture: true });
 
+    const shell = shellRef.current;
+    const unbindCopy = shell ? bindXtermSelectionCopy(shell, term, onCopyAnchor) : () => undefined;
+
     return () => {
+      unbindCopy();
+      clearCopyUi();
       host.removeEventListener("contextmenu", onContextMenu, { capture: true });
       onKey.dispose();
       ro.disconnect();
@@ -193,7 +225,25 @@ export function TerminalView({
       term.dispose();
       termRef.current = null;
     };
-  }, [sessionId]);
+  }, [sessionId, onCopyAnchor, clearCopyUi]);
 
-  return <div className="xterm-host" ref={containerRef} />;
+  useEffect(() => {
+    if (!active) return;
+    const id = window.requestAnimationFrame(() => {
+      termRef.current?.focus();
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [active]);
+
+  return (
+    <div className="xterm-host-shell" ref={shellRef}>
+      <div className="xterm-host" ref={containerRef} />
+      <XtermSelectionCopyButton
+        anchor={copyAnchor}
+        text={copyText}
+        term={termRef.current}
+        onCopied={clearCopyUi}
+      />
+    </div>
+  );
 }

@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { canMoveFolder, childFolders, folderVisibleInFilter, normId, serverCountInFolderTree } from "../folderUtils";
 import type { Folder, ServerProfile, StoreData } from "../types";
+import { isMqttServer } from "../types";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
+import { MqttBrokersPanel } from "./MqttBrokersPanel";
 
 const SERVER_DRAG_MIME = "application/x-mobagpdm-server-id";
 const FOLDER_DRAG_MIME = "application/x-mobagpdm-folder-id";
@@ -43,6 +45,7 @@ export function ServerSidebar({
   dataDir,
   selectedId,
   connectingId,
+  connectedServerIds,
   onSelect,
   onConnect,
   onAddServer,
@@ -60,17 +63,23 @@ export function ServerSidebar({
   showAgentSection,
   onToggleAgentPanel,
   onOpenAgentBitacora,
+  onChangeVaultPassphrase,
   onCollapse,
+  onAddMqttBroker,
+  onEditMqttBroker,
+  onDeleteMqttBroker,
 }: {
   store: StoreData;
   dataDir: string;
   selectedId: string | null;
   connectingId: string | null;
+  connectedServerIds: ReadonlySet<string>;
   agentPanelOpen: boolean;
   agentBusy: boolean;
   showAgentSection: boolean;
   onToggleAgentPanel: () => void;
   onOpenAgentBitacora: () => void;
+  onChangeVaultPassphrase: () => void;
   onCollapse: () => void;
   onSelect: (id: string) => void;
   onConnect: (id: string) => void;
@@ -84,6 +93,9 @@ export function ServerSidebar({
   onDeleteFolder: (id: string) => void;
   onMoveServerToFolder: (serverId: string, folderId: string) => void;
   onMoveFolderToParent: (folderId: string, parentId: string) => void;
+  onAddMqttBroker: () => void;
+  onEditMqttBroker: (b: import("../types").MqttBroker) => void;
+  onDeleteMqttBroker: (id: string) => void;
 }) {
   const [filter, setFilter] = useState("");
   const [menu, setMenu] = useState<MenuState>(null);
@@ -196,6 +208,12 @@ export function ServerSidebar({
           </button>
         </section>
       </div>
+      <MqttBrokersPanel
+        brokers={store.mqttBrokers ?? []}
+        onAdd={onAddMqttBroker}
+        onEdit={onEditMqttBroker}
+        onDelete={onDeleteMqttBroker}
+      />
       <div
         className="sidebar-list session-tree"
         onDragOver={(e) => allowDrop(e, ROOT_DROP, "")}
@@ -215,6 +233,7 @@ export function ServerSidebar({
                 dropTarget,
                 selectedId,
                 connectingId,
+                connectedServerIds,
                 allowDrop,
                 allowDropPassthrough,
                 handleDropOnParent,
@@ -256,6 +275,7 @@ export function ServerSidebar({
               server={s}
               selected={s.id === selectedId}
               connecting={connectingId === s.id}
+              connected={connectedServerIds.has(s.id)}
               onSelect={onSelect}
               onConnect={onConnect}
               onDragStart={() => {
@@ -290,6 +310,11 @@ export function ServerSidebar({
           Abrir bitácora
         </button>
       </section>
+      <section className="sidebar-security" aria-label="Seguridad">
+        <button type="button" className="sidebar-agent-link" onClick={onChangeVaultPassphrase}>
+          Cambiar frase maestra
+        </button>
+      </section>
       {dataDir && (
         <div className="sidebar-foot" title={dataDir}>
           <code>data/</code> portable
@@ -308,6 +333,7 @@ type FolderTreeCtx = {
   dropTarget: string | null;
   selectedId: string | null;
   connectingId: string | null;
+  connectedServerIds: ReadonlySet<string>;
   allowDrop: (e: DragEvent, highlight: string, targetParentId: string) => void;
   allowDropPassthrough: (e: DragEvent) => void;
   handleDropOnParent: (e: DragEvent, targetParentId: string, highlightKey: string) => void;
@@ -330,6 +356,7 @@ function FolderTreeNode({ folder, tree }: { folder: Folder; tree: FolderTreeCtx 
     dropTarget,
     selectedId,
     connectingId,
+    connectedServerIds,
     allowDrop,
     allowDropPassthrough,
     handleDropOnParent,
@@ -393,6 +420,7 @@ function FolderTreeNode({ folder, tree }: { folder: Folder; tree: FolderTreeCtx 
             server={s}
             selected={s.id === selectedId}
             connecting={connectingId === s.id}
+            connected={connectedServerIds.has(s.id)}
             onSelect={onSelect}
             onConnect={onConnect}
             onDragStart={() => onServerDragStart(s.id)}
@@ -410,6 +438,7 @@ function ServerRow({
   server,
   selected,
   connecting,
+  connected,
   onSelect,
   onConnect,
   onDragStart,
@@ -420,6 +449,7 @@ function ServerRow({
   server: ServerProfile;
   selected: boolean;
   connecting: boolean;
+  connected: boolean;
   onSelect: (id: string) => void;
   onConnect: (id: string) => void;
   onDragStart: () => void;
@@ -427,7 +457,9 @@ function ServerRow({
   onAcceptDragOver: (e: DragEvent) => void;
   onContextMenu: (e: MouseEvent) => void;
 }) {
-  const tip = `${server.username}@${server.host}:${server.port || 22}`;
+  const tip = isMqttServer(server)
+    ? `MQTT · ${server.deviceId ?? "?"} · user ${server.username}`
+    : `${server.username}@${server.host}:${server.port || 22}`;
   return (
     <li
       draggable={!connecting}
@@ -442,8 +474,8 @@ function ServerRow({
     >
       <button
         type="button"
-        className={`session-item ${selected ? "selected" : ""} ${connecting ? "connecting" : ""}`}
-        title={tip}
+        className={`session-item ${selected ? "selected" : ""} ${connecting ? "connecting" : ""} ${connected ? "connected" : ""}`}
+        title={connected ? `${tip} — sesión activa` : tip}
         onClick={() => onSelect(server.id)}
         onDoubleClick={() => onConnect(server.id)}
         onDragStart={(e) => e.preventDefault()}
@@ -454,9 +486,12 @@ function ServerRow({
         }}
       >
         <span className="session-icon" aria-hidden>
-          🔑
+          {connected ? "●" : isMqttServer(server) ? "📡" : "🔑"}
         </span>
-        <span className="session-label">{server.name}</span>
+        <span className="session-label">
+          {isMqttServer(server) && <span className="mqtt-tag">MQTT</span>}
+          {server.name}
+        </span>
       </button>
     </li>
   );

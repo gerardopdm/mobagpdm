@@ -80,6 +80,7 @@ func (h *HTTPServer) Start() error {
 	mux.HandleFunc("/v1/files/write", h.handleWriteFile)
 	mux.HandleFunc("/v1/trust-host", h.handleTrust)
 	mux.HandleFunc("/v1/activity", h.handleActivity)
+	mux.HandleFunc("/v1/mqtt/diag", h.handleMqttDiag)
 
 	h.srv = &http.Server{
 		Handler:           h.auth(mux),
@@ -152,6 +153,27 @@ func sourceFromRequest(r *http.Request) string {
 		return s
 	}
 	return SourceAPI
+}
+
+func (h *HTTPServer) handleMqttDiag(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "POST"})
+		return
+	}
+	var req struct {
+		ServerID string `json:"serverId"`
+		WatchSec int    `json:"watchSec"`
+	}
+	if err := readBody(r, 1<<20, &req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	out, err := h.bridge.MqttDiag(req.ServerID, req.WatchSec)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (h *HTTPServer) handleServers(w http.ResponseWriter, r *http.Request) {

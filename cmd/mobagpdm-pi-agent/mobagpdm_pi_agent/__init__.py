@@ -1,0 +1,1 @@
+"""Agente MQTT MobagPDM para dispositivos Linux."""

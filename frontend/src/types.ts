@@ -6,10 +6,28 @@ export interface LocalTunnel {
   bindAll?: boolean;
 }
 
+export type ServerKind = "ssh" | "mqtt";
+
+export interface MqttBroker {
+  id: string;
+  name: string;
+  host: string;
+  port: number;
+  tls: boolean;
+  username?: string;
+  password?: string;
+  caCertPath?: string;
+  clientCertPath?: string;
+  clientKeyPath?: string;
+  clientId?: string;
+  topicPrefix?: string;
+}
+
 export interface ServerProfile {
   id: string;
   name: string;
   folderId: string;
+  kind?: ServerKind;
   host: string;
   port: number;
   username: string;
@@ -17,8 +35,17 @@ export interface ServerProfile {
   password?: string;
   privateKeyPath?: string;
   passphrase?: string;
+  /** Si es true, la passphrase de la llave se guarda cifrada con la frase maestra. */
+  storeKeyPassphrase?: boolean;
   certPath?: string;
   tunnels?: LocalTunnel[];
+  mqttBrokerId?: string;
+  deviceId?: string;
+  deviceSecret?: string;
+}
+
+export function isMqttServer(s: ServerProfile): boolean {
+  return s.kind === "mqtt";
 }
 
 export interface Folder {
@@ -30,6 +57,7 @@ export interface Folder {
 export interface StoreData {
   folders: Folder[];
   servers: ServerProfile[];
+  mqttBrokers?: MqttBroker[];
 }
 
 export interface FileEntry {
